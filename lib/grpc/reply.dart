@@ -15,6 +15,10 @@ abstract final class ReplyGrpc {
   static var blockReplyAtCount = Pref.blockReplyAtCount;
   static List<RegExp> replyRegExp = Pref.compileBanWord(Pref.banWordForReply);
   static bool enableFilter = replyRegExp.isNotEmpty;
+  static List<RegExp> replyUpNameRegExp = Pref.compileBanWord(
+    Pref.banWordForReplyUpName,
+  );
+  static bool enableUpNameFilter = replyUpNameRegExp.isNotEmpty;
   static Map<int, String> replyBlockedMids = Pref.replyBlockedMids;
   static int replyMinLevel = Pref.replyMinLevel;
   static bool keepUpOwnerReply = Pref.keepUpOwnerReply;
@@ -120,7 +124,10 @@ abstract final class ReplyGrpc {
     if (keepUpLikeReply && replyControl.upLike) return false;
     if (keepUpReplyReply && replyControl.upReply) return false;
     return (replyMinLevel > 0 && reply.member.level.toInt() < replyMinLevel) ||
-        (enableFilter && replyRegExp.hasMatch(reply.content.message));
+        (enableFilter && replyRegExp.hasMatch(reply.content.message)) ||
+        (enableUpNameFilter &&
+            reply.member.name.isNotEmpty &&
+            replyUpNameRegExp.hasMatch(reply.member.name));
   }
 
   static Future<LoadingState<MainListReply>> mainList({
@@ -155,7 +162,7 @@ abstract final class ReplyGrpc {
           response.clearUpTop();
         } else {
           topReply.replies.removeWhere(
-            (reply) => needRemoveGrpc(reply, upMid: upMid),
+            (item) => needRemoveGrpc(item, upMid: upMid),
           );
         }
       }
@@ -174,6 +181,19 @@ abstract final class ReplyGrpc {
           return hasMatch;
         });
       }
+
+      if (response.replies.isEmpty && !response.hasUpTop()) {
+        final offset = response.paginationReply.nextOffset;
+        if (offset.isNotEmpty && !response.cursor.isEnd) {
+          return mainList(
+            type: type,
+            oid: oid,
+            rpid: rpid,
+            mode: mode,
+            offset: offset,
+          );
+        }
+      }
     }
     return res;
   }
@@ -185,6 +205,7 @@ abstract final class ReplyGrpc {
     required int rpid,
     required Mode mode,
     required String? offset,
+    Map<Int64, ReplyInfo>? removed,
   }) async {
     final res = await GrpcReq.request(
       GrpcUrl.detailList,
@@ -202,7 +223,9 @@ abstract final class ReplyGrpc {
     if (res case Success(:final response)) {
       final upMid = response.subjectControl.upMid;
       response.root.replies.removeWhere((item) {
-        return needRemoveGrpc(item, upMid: upMid);
+        final flag = needRemoveGrpc(item, upMid: upMid);
+        if (flag) removed?[item.id] = item;
+        return flag;
       });
     }
     return res;

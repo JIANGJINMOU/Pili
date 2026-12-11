@@ -9,7 +9,6 @@ import 'package:PiliPlus/pages/main/controller.dart';
 import 'package:PiliPlus/pages/mine/controller.dart';
 import 'package:PiliPlus/pages/short_video/entry.dart';
 import 'package:PiliPlus/utils/extension/get_ext.dart';
-import 'package:PiliPlus/utils/extension/size_ext.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -89,8 +88,7 @@ class _HomePageState extends CommonPageState<HomePage>
       enabled: widget.preview,
       child: Column(
         children: [
-          if (!_mainController.useSideBar &&
-              MediaQuery.sizeOf(context).isPortrait)
+          if (!_mainController.useSideBar && MediaQuery.isPortraitOf(context))
             customAppBar(),
           tabBar,
           Expanded(

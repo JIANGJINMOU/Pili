@@ -977,7 +977,7 @@ abstract final class VideoHttp {
     String subtitleUrl, {
     SubtitleFormat format = .vtt,
   }) async {
-    final res = await Request().get("https:$subtitleUrl");
+    final res = await Request().get(subtitleUrl.http2https);
     if (res.data?['body'] case List list) {
       switch (format) {
         case .json:
@@ -996,8 +996,11 @@ abstract final class VideoHttp {
   );
 
   /// Fetch raw subtitle body JSON list from URL.
-  static Future<List?> fetchSubtitleBody(String subtitleUrl) async {
-    final res = await Request().get("https:$subtitleUrl");
+  static Future<List?> fetchSubtitleBody(
+    String subtitleUrl, {
+    CancelToken? cancelToken,
+  }) async {
+    final res = await Request().get("https:$subtitleUrl", cancelToken: cancelToken);
     return res.data?['body'] as List?;
   }
 

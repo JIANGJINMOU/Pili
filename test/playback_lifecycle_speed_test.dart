@@ -737,10 +737,10 @@ void main() {
     'subtitle track language preference falls back and ignores unusable URLs',
     () {
       final tracks = [
-        Subtitle(lan: 'en', subtitleUrl: '//en', isAi: false),
-        Subtitle(lan: 'ai-zh', subtitleUrl: '//ai', isAi: true),
-        Subtitle(lan: 'zh-CN', subtitleUrl: '//zh'),
-        Subtitle(lan: 'ja', subtitleUrl: ''),
+        Subtitle(id: 1, lan: 'en', subtitleUrl: '//en', isAi: false),
+        Subtitle(id: 2, lan: 'ai-zh', subtitleUrl: '//ai', isAi: true),
+        Subtitle(id: 3, lan: 'zh-CN', subtitleUrl: '//zh'),
+        Subtitle(id: 4, lan: 'ja', subtitleUrl: ''),
       ];
       expect(
         selectShortVideoSubtitle(

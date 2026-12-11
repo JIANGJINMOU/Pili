@@ -40,7 +40,7 @@ Android 包名为 **`com.example.pilinara`**，交付 **ARM64 Release** 安装�
 
 ### 文档与构建
 
-本次合并 [PiliNara `1db0d72e4`](https://github.com/Starfallan/PiliNara/commit/1db0d72e4) 与 [PiliPlus `d0e03529b`](https://github.com/bggRGjQaUbCoE/PiliPlus/commit/d0e03529b)，保留本分支竖屏、推荐和播放控制。推荐源合并为同一组选项，支持 App / Web / 桌面 / 合并，兼容原设置。
+本次合并 [PiliNara `5b5fd2004`](https://github.com/Starfallan/PiliNara/commit/5b5fd2004) 与 [PiliPlus `217fb54f5`](https://github.com/bggRGjQaUbCoE/PiliPlus/commit/217fb54f5)（2.2.1），保留本分支竖屏、推荐和播放控制。推荐源支持 App / Web / 桌面有序多选与单次加载上限，兼容旧设置。
 
 - [更新日志](CHANGELOG.md)：本分支版本记录与上游历史。
 - [竖屏功能、架构与回归说明](docs/short-video-recommendation.md)。

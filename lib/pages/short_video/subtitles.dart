@@ -75,6 +75,7 @@ Future<List<ShortVideoCaption>> loadShortVideoSubtitles(
         tracks.addAll(
           response.subtitle.subtitles.map(
             (track) => Subtitle(
+              id: track.id.toInt(),
               lan: track.lan,
               subtitleUrl: track.subtitleUrl,
             ),

@@ -168,6 +168,7 @@ test*
 !/test/**
 /pubspec_overrides.yaml
 .mindfs
+.unipi/
 .agents
 !/docs/short-video-recommendation.md
 !/docs/android-build.md
