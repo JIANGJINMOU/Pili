@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -142,7 +143,7 @@ class _ShortVideoProgressBarState extends State<ShortVideoProgressBar> {
             SizedBox(
               width: widget.duration.inHours > 0 ? 48 : 34,
               child: Text(
-                _format(shown),
+                DurationUtils.formatDuration(shown.inSeconds),
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 10,
@@ -202,7 +203,7 @@ class _ShortVideoProgressBarState extends State<ShortVideoProgressBar> {
             ),
             const SizedBox(width: 8),
             Text(
-              _format(widget.duration),
+              DurationUtils.formatDuration(widget.duration.inSeconds),
               style: const TextStyle(color: Colors.white70, fontSize: 10),
             ),
           ],
@@ -210,13 +211,4 @@ class _ShortVideoProgressBarState extends State<ShortVideoProgressBar> {
       );
     },
   );
-}
-
-String _format(Duration value) {
-  final seconds = value.inSeconds.clamp(0, 359999);
-  final mm = ((seconds % 3600) ~/ 60).toString().padLeft(2, '0');
-  final ss = (seconds % 60).toString().padLeft(2, '0');
-  return seconds >= 3600
-      ? '${(seconds ~/ 3600).toString().padLeft(2, '0')}:$mm:$ss'
-      : '$mm:$ss';
 }

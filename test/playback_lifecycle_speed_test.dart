@@ -97,7 +97,7 @@ class Feed extends ShortVideoController {
     moreRequests++;
   }
 
-  final Completer<void>? sourceGate;
+  Completer<void>? sourceGate;
   @override
   void recordExposure(BaseRcmdVideoItemModel item) {}
   @override
@@ -130,7 +130,11 @@ class Feed extends ShortVideoController {
   Future<ShortVideoSource> sourceFor(BaseRcmdVideoItemModel item) async {
     sourceRequests++;
     requestedParts.add(item.cid ?? item.aid!);
-    if (item.aid == 2) await sourceGate?.future;
+    if (item.aid == 2) {
+      final gate = sourceGate;
+      sourceGate = null;
+      await gate?.future;
+    }
     return ShortVideoSource(
       url: 'https://example.invalid/${item.aid}',
       cid: item.cid ?? item.aid!,
@@ -1679,6 +1683,80 @@ void main() {
     expect(tester.widget<PageView>(find.byType(PageView)).controller!.page, 0);
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('clean screen scrubs on release and keeps centre swipes', (
+    tester,
+  ) async {
+    await GStorage.setting.put(SettingBoxKey.shortVideoCleanScreen, true);
+    await mount(tester);
+    final player = players.single;
+    await player.seek(const Duration(seconds: 20));
+    await tester.pump();
+
+    final seek = await tester.startGesture(const Offset(110, 340));
+    await seek.moveBy(const Offset(25, 0));
+    await seek.moveBy(const Offset(80, 0));
+    await tester.pump();
+    expect(find.textContaining(' / 02:00'), findsOneWidget);
+    expect(player.seeks, 1);
+    await seek.up();
+    await tester.pumpAndSettle();
+    expect(player.seeks, 2);
+    expect(player.position, greaterThan(const Duration(seconds: 20)));
+
+    final cancelled = await tester.startGesture(const Offset(180, 340));
+    await cancelled.moveBy(const Offset(-60, 0));
+    await cancelled.cancel();
+    await tester.pumpAndSettle();
+    expect(player.seeks, 2);
+
+    final volume = await tester.startGesture(const Offset(270, 300));
+    await volume.moveBy(const Offset(0, 30));
+    await tester.pump();
+    await volume.moveBy(const Offset(0, 144));
+    await tester.pump();
+    expect(find.text('60%'), findsOneWidget);
+    await volume.up();
+    await tester.pumpAndSettle();
+    expect(player.volume, closeTo(60, .001));
+    expect(tester.widget<PageView>(find.byType(PageView)).controller!.page, 0);
+
+    await tester.flingFrom(const Offset(160, 580), const Offset(0, -450), 1200);
+    await tester.pumpAndSettle();
+    expect(tester.widget<PageView>(find.byType(PageView)).controller!.page, 1);
+    expect(players.last.volume, closeTo(60, .001));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('failed preload retries normally when its page becomes active', (
+    tester,
+  ) async {
+    await GStorage.setting.put(SettingBoxKey.shortVideoPreload, true);
+    final open = Completer<void>();
+    final source = Completer<void>();
+    await mount(
+      tester,
+      openGate: open,
+      sourceGate: source,
+      networkAllowed: () async => true,
+    );
+    final feed = Get.find<ShortVideoController>() as Feed;
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(feed.requestedParts, [1]);
+    open.complete();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(feed.requestedParts, [1, 2]);
+    source.completeError(StateError('speculative request failed'));
+    await tester.pumpAndSettle();
+    expect(players, hasLength(1));
+    await tester.flingFrom(const Offset(160, 580), const Offset(0, -450), 1200);
+    await tester.pumpAndSettle();
+    expect(feed.requestedParts, [1, 2, 2]);
+    expect(players.last.playing, isTrue);
+    expect(find.text('重新加载'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('background cancels retry until playback resumes', (

@@ -121,7 +121,7 @@ class ShortVideoPager extends StatelessWidget {
     required this.controller,
     required this.itemCount,
     required this.itemBuilder,
-    required this.onPageChanged,
+    this.onPageChanged,
     required this.onScrollingChanged,
     required this.onSettled,
     this.style = ShortVideoSwipeStyle.smooth,
@@ -133,7 +133,7 @@ class ShortVideoPager extends StatelessWidget {
   final PageController controller;
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
-  final ValueChanged<int> onPageChanged;
+  final ValueChanged<int>? onPageChanged;
   final ValueChanged<bool> onScrollingChanged;
   final ValueChanged<int> onSettled;
   final ShortVideoSwipeStyle style;

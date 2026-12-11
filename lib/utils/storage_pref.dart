@@ -444,6 +444,10 @@ abstract final class Pref {
   static int get sliderDuration =>
       _setting.get(SettingBoxKey.sliderDuration, defaultValue: 90);
 
+  static double slideSeekRangeMs(int durationMs) => useRelativeSlide
+      ? durationMs * sliderDuration / 100
+      : sliderDuration * 1000.0;
+
   static int get defaultVideoQa => _setting.get(
     SettingBoxKey.defaultVideoQa,
     defaultValue: VideoQuality.super8k.code,

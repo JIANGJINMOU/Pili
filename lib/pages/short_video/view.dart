@@ -1,9 +1,10 @@
+import 'dart:async';
+
+import 'package:PiliPlus/pages/short_video/clean_screen_level.dart';
 import 'package:PiliPlus/pages/short_video/progress_bar.dart';
 import 'package:PiliPlus/utils/playback_wakelock.dart';
 import 'package:PiliPlus/utils/playback_quality.dart';
 import 'package:PiliPlus/pages/short_video/search_sheet.dart';
-
-import 'dart:async';
 
 import 'package:PiliPlus/pages/short_video/launch.dart';
 import 'package:PiliPlus/pages/short_video/system_ui.dart';
@@ -47,6 +48,7 @@ import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/services/account_service.dart';
 import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
@@ -54,9 +56,11 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:screen_brightness_platform_interface/screen_brightness_platform_interface.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 class ShortVideoPage extends StatefulWidget {
@@ -91,18 +95,18 @@ class _ShortVideoPageState extends State<ShortVideoPage>
   bool _settingsOpen = false;
   bool _advancing = false;
   bool _overlayOpen = false;
-  int _settledIndex = 0;
   int? _preloadIndex;
   late final ShortVideoPreloadScheduler _preloader;
   final _playerPool = ShortVideoPlayerPool();
-  int _failures = 0;
+  bool _playbackReady = false;
+  Future<void>? _brightnessChange;
   bool _rebasing = false;
   Worker? _launchWorker;
 
   bool get _preloadAllowed =>
       _preferences.enabled &&
       _preferences.preload &&
-      _failures == 0 &&
+      _playbackReady &&
       _appActive &&
       !_settingsOpen &&
       !_overlayOpen;
@@ -136,7 +140,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     // Never skip the current video just because the network is unavailable.
     _preloader.cancel();
     setState(() {
-      _failures = 1;
+      _playbackReady = false;
       _preloadIndex = null;
     });
   }
@@ -151,7 +155,6 @@ class _ShortVideoPageState extends State<ShortVideoPage>
         setState(() => _preloadIndex = index + 1);
       }
     }, networkAllowed: _networkAllowed);
-    if (_preferences.preload && _preferences.enabled) _preloader.schedule(0);
     final args = Get.arguments;
     final launch =
         widget.initialLaunch ?? (args is ShortVideoLaunch ? args : null);
@@ -169,10 +172,10 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       if (!mounted) return;
       _preloader.cancel();
       setState(() {
-        _currentIndex = _settledIndex = 0;
+        _currentIndex = 0;
         _preloadIndex = null;
         _scrolling = _overlayOpen = false;
-        _failures = 0;
+        _playbackReady = false;
       });
       if (_pageController.hasClients) _pageController.jumpToPage(0);
       _schedulePreload();
@@ -242,6 +245,9 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     _preloader.dispose();
     _pageController.dispose();
     Get.delete<ShortVideoController>(tag: _controllerTag);
+    if (_brightnessChange case final pending?) {
+      unawaited(_resetBrightness(pending));
+    }
     if (PlatformUtils.isMobile) {
       showSystemBar();
       fullMode();
@@ -249,13 +255,25 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     super.dispose();
   }
 
+  Future<void> _setAppBrightness(double value) => _brightnessChange =
+      ScreenBrightnessPlatform.instance.setApplicationScreenBrightness(value);
+
+  Future<void> _resetBrightness(Future<void> pending) async {
+    try {
+      await pending;
+    } catch (_) {}
+    try {
+      await ScreenBrightnessPlatform.instance
+          .resetApplicationScreenBrightness();
+    } catch (_) {}
+  }
+
   Future<void> _refresh() async {
-    _failures = 0;
+    _playbackReady = false;
     _preloader.cancel();
     if (mounted) {
       setState(() {
         _currentIndex = 0;
-        _settledIndex = 0;
         _preloadIndex = null;
         _scrolling = false;
       });
@@ -410,28 +428,22 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                 },
                 onSettled: (index) {
                   if (!mounted || _rebasing) return;
-                  if (_settledIndex != index) {
+                  if (_currentIndex != index) {
                     if (_preferences.haptics) HapticFeedback.selectionClick();
                     _controller.onPageChanged(index);
+                    _playbackReady = false;
                   }
-                  setState(() {
-                    _settledIndex = index;
-                    _currentIndex = index;
-                  });
+                  setState(() => _currentIndex = index);
                   _rebasing = true;
                   final removed = _controller.trimBefore(index);
                   if (removed > 0 && _pageController.hasClients) {
                     _currentIndex = index - removed;
-                    _settledIndex = _currentIndex;
                     _pageController.jumpToPage(_currentIndex);
                     setState(() {});
                   }
                   _rebasing = false;
                   _schedulePreload(preserveAuthorized: true);
                 },
-                // Crossing the halfway point isn't a committed video change.
-                // Keep ownership stable until the gesture/settling has finished.
-                onPageChanged: (_) {},
                 itemBuilder: (context, index) {
                   final item = _controller.items[index];
                   return ShortVideoItem(
@@ -445,7 +457,14 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                     onPlaybackError: () => _playbackFailed(index),
                     onPlaybackReady: () {
                       if (mounted && index == _currentIndex) {
-                        _failures = 0;
+                        if (!_playbackReady) {
+                          _playbackReady = true;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted && index == _currentIndex) {
+                              _schedulePreload(preserveAuthorized: true);
+                            }
+                          });
+                        }
                         // A small first batch must not strand the user on one
                         // looping video. Refill only after playback is ready.
                         if (_controller.items.length - index < 6) {
@@ -464,6 +483,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                         index == _currentIndex ||
                         ((index - _currentIndex).abs() <= 1 && _appActive),
                     preferences: _preferences,
+                    setAppBrightness: _setAppBrightness,
                     muted: _muted,
                     onToggleMuted: _toggleMuted,
                     onRefresh: _refresh,
@@ -530,6 +550,7 @@ class ShortVideoItem extends StatefulWidget {
     this.scrolling = false,
     this.onPlaybackError,
     this.onPlaybackReady,
+    this.setAppBrightness,
     this.preferences = const ShortVideoPreferences(),
     this.loadReplies = ReplyHttp.replyList,
     this.playerFactory = createShortVideoPlayer,
@@ -552,6 +573,7 @@ class ShortVideoItem extends StatefulWidget {
   final bool scrolling;
   final VoidCallback? onPlaybackError;
   final VoidCallback? onPlaybackReady;
+  final Future<void> Function(double)? setAppBrightness;
   final ShortVideoPreferences preferences;
   final ShortVideoPlayerFactory playerFactory;
 
@@ -569,6 +591,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   int _profileRevision = -1;
   bool _completionHandled = false;
   bool _reportedError = false;
+  bool _reportedReady = false;
   Timer? _retryTimer, _stallTimer, _errorConfirmationTimer;
   String? _pendingPlaybackError;
   Duration _healthyProgress = Duration.zero;
@@ -667,10 +690,15 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       watching && widget.preferences.personalized,
       rate: _speeding ? _longPressRate : _baseRate,
     );
-    if (watching && !_exposed && !_watch.failed) {
-      _exposed = true;
-      widget.controller.recordExposure(widget.item);
-      widget.onPlaybackReady?.call();
+    if (watching && !_watch.failed) {
+      if (!_reportedReady) {
+        _reportedReady = true;
+        widget.onPlaybackReady?.call();
+      }
+      if (!_exposed) {
+        _exposed = true;
+        widget.controller.recordExposure(widget.item);
+      }
     }
   }
 
@@ -700,6 +728,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
 
   void _reportError() {
     _healthyProgress = Duration.zero;
+    _reportedReady = false;
     _scheduleRecovery();
     _watch.failed = true;
     _watch.playing(false);
@@ -737,6 +766,9 @@ class _ShortVideoItemState extends State<ShortVideoItem>
 
   bool _qualityBusy = false;
   bool _scrubbing = false;
+  final _seekPreview = ValueNotifier<Duration?>(null);
+  double _seekMs = 0;
+  double? _dragVolume;
   late bool _danmakuEnabled =
       GStorage.setting.get(
         SettingBoxKey.shortVideoDanmaku,
@@ -807,6 +839,10 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   @override
   void didUpdateWidget(covariant ShortVideoItem oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.active) {
+      _reportedReady = false;
+      _dragVolume = null;
+    }
     if (oldWidget.preferences.personalized != widget.preferences.personalized) {
       _watch = ShortVideoWatchSession();
     }
@@ -814,6 +850,9 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     _subtitlesEnabled = widget.preferences.subtitlesEnabled;
     if (oldWidget.preferences.cleanScreen != widget.preferences.cleanScreen) {
       _cleanScreen = widget.preferences.cleanScreen;
+    }
+    if ((!widget.active || !_cleanScreen) && _seekPreview.value != null) {
+      unawaited(_endGestureSeek(commit: false));
     }
     _trackWatch();
     if (!widget.current && !widget.scrolling) {
@@ -837,7 +876,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         oldWidget.preferences.playbackRate != widget.preferences.playbackRate ||
         oldWidget.preferences.fixedSpeed.enabled !=
             widget.preferences.fixedSpeed.enabled) {
-      unawaited(_syncPlayback());
+      unawaited(_syncPlayback(refreshQuality: !oldWidget.active));
     }
   }
 
@@ -852,11 +891,14 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     }
     if (_foreground == foreground) return;
     _foreground = foreground;
+    if (!foreground && _seekPreview.value != null) {
+      unawaited(_endGestureSeek(commit: false));
+    }
     _trackWatch();
     if (!foreground) _settleWatch();
     // Pause immediately: in paused/hidden state Flutter may not build a frame,
     // so waiting for the parent's next rebuild could leave audio running.
-    unawaited(_syncPlayback());
+    unawaited(_syncPlayback(refreshQuality: foreground));
   }
 
   @override
@@ -873,10 +915,11 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     _commentAnimation.dispose();
     _commentExtent.dispose();
     _positionNotifier.dispose();
+    _seekPreview.dispose();
     super.dispose();
   }
 
-  Future<void> _syncPlayback() async {
+  Future<void> _syncPlayback({bool refreshQuality = false}) async {
     _updateRecoveryTimers();
     _trackWatch();
     final revision = ++_playbackRevision;
@@ -889,13 +932,17 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         await _ensurePrepared();
       }
       if (!mounted || revision != _playbackRevision) return;
-      if (widget.active && _foreground) await _ensurePreferredQuality();
+      if (_qualityUpdate case final pending?) {
+        await pending;
+      } else if (refreshQuality && widget.active && _foreground) {
+        await _ensurePreferredQuality();
+      }
       if (!mounted || revision != _playbackRevision) return;
       final player = _player;
       if (player == null) return;
       final play = _canPlay;
       if (!play && _speeding) _setState(() => _speeding = false);
-      await player.setVolume(play && !widget.muted ? 100 : 0);
+      await player.setVolume(play && !widget.muted ? _volume * 100 : 0);
       if (!mounted || revision != _playbackRevision || player != _player) {
         return;
       }
@@ -940,12 +987,10 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     final generation = ++_generation;
     Player? ownedPlayer;
     var attached = false;
-    if (widget.active) {
-      _setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
+    _setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final source = await widget.controller
           .sourceFor(widget.item)
@@ -1025,17 +1070,24 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         return;
       }
       _disposeSubscriptions();
+      final speculative = !widget.active;
       _player = null;
       _videoController = null;
       _source = null;
-      if (ownedPlayer != null) await _disposePlayer(ownedPlayer);
-      if (!mounted || generation != _generation) return;
+      _pendingPlaybackError = null;
+      if (speculative) widget.controller.invalidateSource(widget.item);
+      if (ownedPlayer != null) unawaited(_disposePlayer(ownedPlayer));
       _setState(() {
-        _loading = false;
         _buffering = false;
-        _error = error.toString().replaceFirst('Bad state: ', '');
+        if (!speculative) {
+          _error = error.toString().replaceFirst('Bad state: ', '');
+        }
       });
-      _reportError();
+      if (!speculative) _reportError();
+    } finally {
+      if (mounted && generation == _generation && _loading) {
+        _setState(() => _loading = false);
+      }
     }
   }
 
@@ -1096,7 +1148,6 @@ class _ShortVideoItemState extends State<ShortVideoItem>
               _watch.failed = false;
               _reportedError = false;
               _trackWatch();
-              widget.onPlaybackReady?.call();
             }
             if (_healthyProgress >= const Duration(seconds: 5)) {
               _retryAttempts = 0;
@@ -1239,12 +1290,19 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   }
 
   void _toggleCleanScreen() {
+    if (_cleanScreen) {
+      unawaited(_exitCleanScreen());
+      return;
+    }
     if (widget.preferences.haptics) HapticFeedback.selectionClick();
-    _setState(() => _cleanScreen = !_cleanScreen);
+    _setState(() => _cleanScreen = true);
   }
 
   Future<void> _exitCleanScreen() async {
-    if (!_cleanScreen && !_commentsOpen) return;
+    if (!_cleanScreen) return;
+    if (_seekPreview.value != null) await _endGestureSeek(commit: false);
+    if (!mounted) return;
+    if (widget.preferences.haptics) HapticFeedback.selectionClick();
     _setState(() => _cleanScreen = false);
     // Exiting the persistent mode must also apply to the next video/re-entry.
     try {
@@ -1366,6 +1424,147 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     );
   }
 
+  void _setScrubbing(bool dragging) {
+    _scrubbing = dragging;
+    _trackWatch();
+  }
+
+  void _startGestureSeek() {
+    _seekMs = _positionNotifier.value.inMilliseconds.toDouble();
+    _seekPreview.value = _positionNotifier.value;
+    _setScrubbing(true);
+    if (widget.preferences.haptics) HapticFeedback.selectionClick();
+  }
+
+  void _updateGestureSeek(double dx, double width) {
+    if (_seekPreview.value == null) return;
+    final total = _duration.inMilliseconds;
+    final scale = Pref.slideSeekRangeMs(total);
+    _seekMs = (_seekMs + scale * dx / width).clamp(0.0, total.toDouble());
+    _seekPreview.value = Duration(milliseconds: _seekMs.round());
+  }
+
+  Future<void> _endGestureSeek({bool commit = true}) async {
+    final preview = _seekPreview.value;
+    _seekPreview.value = null;
+    if (preview == null) return;
+    try {
+      if (commit &&
+          widget.active &&
+          _foreground &&
+          !_loading &&
+          !_qualityBusy &&
+          _duration > Duration.zero) {
+        await _seekTo(preview.inMilliseconds / _duration.inMilliseconds)
+            .timeout(const Duration(seconds: 8));
+      }
+    } catch (_) {
+      if (mounted) SmartDialog.showToast('进度跳转失败，请重试');
+    } finally {
+      if (mounted && _seekPreview.value == null) _setScrubbing(false);
+    }
+  }
+
+  bool get _appVolume => !PlatformUtils.isMobile || Pref.enableAppVolume;
+  double get _volume => _appVolume
+      ? (_dragVolume ??
+            (PlatformUtils.isMobile ? Pref.appVolume : Pref.desktopVolume))
+      : 1;
+
+  Future<void> _setGestureVolume(double level) async {
+    if (!widget.active || !_foreground) return;
+    if (_appVolume) {
+      _dragVolume = level;
+      await _player?.setVolume(widget.muted ? 0 : level * 100);
+    } else {
+      await FlutterVolumeController.updateShowSystemUI(false);
+      await FlutterVolumeController.setVolume(level);
+    }
+  }
+
+  Widget _playbackGestures() => LayoutBuilder(
+    builder: (context, size) {
+      final clean =
+          _cleanScreen && widget.active && _foreground && !_routeCovered;
+      final canSeek =
+          clean &&
+          _player != null &&
+          !_loading &&
+          !_qualityBusy &&
+          _duration > Duration.zero;
+      final brightness = ScreenBrightnessPlatform.instance;
+      final systemBrightness =
+          Pref.setSystemBrightness || PlatformUtils.isDarwin;
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _togglePlayback,
+        onDoubleTap: _toggleCleanScreen,
+        onLongPressStart: (_) => _startFastPlayback(),
+        onLongPressEnd: (_) => _stopFastPlayback(),
+        onLongPressCancel: _stopFastPlayback,
+        onHorizontalDragStart: canSeek ? (_) => _startGestureSeek() : null,
+        onHorizontalDragUpdate: canSeek
+            ? (event) => _updateGestureSeek(event.primaryDelta!, size.maxWidth)
+            : null,
+        onHorizontalDragEnd: canSeek ? (_) => _endGestureSeek() : null,
+        onHorizontalDragCancel: canSeek
+            ? () => _endGestureSeek(commit: false)
+            : null,
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerCancel: (_) => _endGestureSeek(commit: false),
+          child: clean && Pref.enableSlideVolumeBrightness
+              ? Row(
+                  children: [
+                    if (PlatformUtils.isMobile)
+                      Expanded(
+                        child: ShortVideoLevelDrag(
+                          icon: Icons.brightness_medium,
+                          travel: size.maxHeight * 3,
+                          read: () => systemBrightness
+                              ? brightness.system
+                              : brightness.application,
+                          write: systemBrightness
+                              ? brightness.setSystemScreenBrightness
+                              : (widget.setAppBrightness ??
+                                    brightness.setApplicationScreenBrightness),
+                        ),
+                      )
+                    else
+                      const Spacer(),
+                    const Spacer(),
+                    Expanded(
+                      child: ShortVideoLevelDrag(
+                        icon: Icons.volume_up_rounded,
+                        travel: size.maxHeight * .5,
+                        read: () async => _appVolume
+                            ? _volume
+                            : await FlutterVolumeController.getVolume() ?? 1,
+                        write: _setGestureVolume,
+                        onEnd: _appVolume
+                            ? (level) {
+                                if (PlatformUtils.isMobile) {
+                                  Pref.appVolume = level;
+                                } else {
+                                  unawaited(
+                                    GStorage.setting.put(
+                                      SettingBoxKey.desktopVolume,
+                                      level,
+                                    ),
+                                  );
+                                }
+                              }
+                            : null,
+                      ),
+                    ),
+                  ],
+                )
+              : const SizedBox.expand(),
+        ),
+      );
+    },
+  );
+
   Future<void> _loadMetadata() async {
     final introResult = await VideoHttp.videoIntro(bvid: _bvid);
     if (!mounted) return;
@@ -1383,6 +1582,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         _shareCount = stat?.share ?? _shareCount;
       });
     }
+    if (!Accounts.main.isLogin) return;
     final relationResult = await VideoHttp.videoRelation(bvid: _bvid);
     if (!mounted) return;
     if (relationResult case Success(:final response)) {
@@ -1862,11 +2062,11 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   @override
   Widget build(BuildContext context) {
     // Transient system bars overlay playback without moving the controls.
-    const bottomPadding = 0.0;
     final topPadding = widget.preferences.showStatusBar
         ? MediaQuery.viewPaddingOf(context).top
         : 0.0;
     final compact = MediaQuery.sizeOf(context).height < 720;
+    final showControls = !_cleanScreen && !_commentsOpen;
     // Legacy fill is ignored; cropping/stretching now requires explicit choice.
     final fit = widget.preferences.fit.fit;
     final aspectRatio = widget.preferences.aspect.ratio;
@@ -1933,7 +2133,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                   if (_danmakuEnabled && widget.current && _source != null)
                     Positioned.fill(
                       top: _commentsOpen ? 8 : topPadding + 65,
-                      bottom: _commentsOpen ? 40 : bottomPadding + 110,
+                      bottom: _commentsOpen ? 40 : 110,
                       child: ShortVideoDanmaku(
                         key: ValueKey(_source!.cid),
                         cid: _source!.cid,
@@ -2061,9 +2261,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                       left: 20,
                       right: _cleanScreen || _commentsOpen ? 20 : 82,
                       top: _commentsOpen ? 8 : topPadding + 72,
-                      bottom: _commentsOpen
-                          ? 12
-                          : bottomPadding + (_cleanScreen ? 32 : 225),
+                      bottom: _commentsOpen ? 12 : (_cleanScreen ? 32 : 225),
                       child: Align(
                         alignment:
                             widget.preferences.subtitles.position.alignment,
@@ -2086,7 +2284,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
               ),
             ),
           ),
-          if (!_cleanScreen && !_commentsOpen)
+          if (showControls)
             const DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -2102,16 +2300,23 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                 ),
               ),
             ),
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _togglePlayback,
-              onDoubleTap: _toggleCleanScreen,
-              onLongPressStart: (_) => _startFastPlayback(),
-              onLongPressEnd: (_) => _stopFastPlayback(),
-              onLongPressCancel: _stopFastPlayback,
+          Positioned.fill(child: _playbackGestures()),
+          if (_cleanScreen)
+            IgnorePointer(
+              child: Center(
+                child: ValueListenableBuilder(
+                  valueListenable: _seekPreview,
+                  builder: (context, position, _) => position == null
+                      ? const SizedBox.shrink()
+                      : _FeedStatusChip(
+                          icon: Icons.compare_arrows_rounded,
+                          label:
+                              '${DurationUtils.formatDuration(position.inSeconds)} / '
+                              '${DurationUtils.formatDuration(_duration.inSeconds)}',
+                        ),
+                ),
+              ),
             ),
-          ),
           if (_cleanScreen && !_commentsOpen && widget.current)
             Positioned(
               top: topPadding + 8,
@@ -2127,7 +2332,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                 label: const Text('退出清屏'),
               ),
             ),
-          if (!_cleanScreen && !_commentsOpen)
+          if (showControls)
             Positioned(
               top: topPadding + 4,
               left: 8,
@@ -2204,11 +2409,11 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                 ),
               ),
             ),
-          if (!_cleanScreen && !_commentsOpen)
+          if (showControls)
             Positioned(
               left: 16,
               right: 82,
-              bottom: bottomPadding + (compact ? 78 : 84),
+              bottom: compact ? 78 : 84,
               child: _VideoDescription(
                 item: widget.item,
                 authorName: _authorName,
@@ -2219,10 +2424,10 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                 onFollow: _toggleFollow,
               ),
             ),
-          if (!_cleanScreen && !_commentsOpen)
+          if (showControls)
             Positioned(
               right: 7,
-              bottom: bottomPadding + (compact ? 84 : 94),
+              bottom: compact ? 84 : 94,
               child: Column(
                 children: [
                   _ActionButton(
@@ -2283,17 +2488,16 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                 ],
               ),
             ),
-          if (!_cleanScreen && !_commentsOpen)
+          if (showControls)
             Positioned(
               left: 0,
               right: 0,
-              bottom: bottomPadding + 53,
+              bottom: 53,
               child: ShortVideoProgressBar(
                 key: ValueKey(_source?.cid),
                 onDraggingChanged: (dragging) {
-                  _scrubbing = dragging;
+                  _setScrubbing(dragging);
                   widget.onPanelChanged?.call(dragging);
-                  _trackWatch();
                 },
                 positionListenable: _positionNotifier,
                 duration: _duration,
@@ -2301,11 +2505,11 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                 haptics: widget.preferences.haptics,
               ),
             ),
-          if (!_cleanScreen && !_commentsOpen)
+          if (showControls)
             Positioned(
               left: 12,
               right: 12,
-              bottom: bottomPadding + 8,
+              bottom: 8,
               child: _BottomPlaybackBar(
                 muted: widget.muted,
                 subtitlesEnabled: _subtitlesEnabled,

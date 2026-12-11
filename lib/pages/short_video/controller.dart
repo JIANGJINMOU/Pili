@@ -50,7 +50,12 @@ class ShortVideoSource {
 
   int qualityFor(int preferred) => qualityUrls.isEmpty
       ? quality
-      : qualityUrls.keys.toList().findTargetMedia((e) => e, preferred);
+      : qualityUrls.keys
+            .toList(growable: false)
+            .findTargetMedia(
+              (e) => e,
+              preferred,
+            );
 }
 
 class ShortVideoController extends GetxController {
@@ -371,10 +376,7 @@ class ShortVideoController extends GetxController {
       if (searchFeed case final feed?) {
         final next = await feed.load();
         if (isClosed || epoch != _feedEpoch) return;
-        items.addAll(next.where((v) => _queued.add(v.aid!)));
-        while (_queued.length > 1000) {
-          _queued.remove(_queued.first);
-        }
+        _appendFeedItems(next);
         if (next.isEmpty || feed.ended) {
           loadMoreError.value = feed.ended ? '已加载全部匹配视频' : '暂无更多匹配视频，点击继续查找';
         }
@@ -383,10 +385,7 @@ class ShortVideoController extends GetxController {
       if (_creatorFeed case final feed?) {
         final next = await feed.load();
         if (isClosed || epoch != _feedEpoch) return;
-        items.addAll(next.where((v) => _queued.add(v.aid!)));
-        while (_queued.length > 1000) {
-          _queued.remove(_queued.first);
-        }
+        _appendFeedItems(next);
         if (feed.ended) loadMoreError.value = '已看完这位UP主的视频';
         return;
       }
@@ -402,6 +401,13 @@ class ShortVideoController extends GetxController {
       if (!isClosed && epoch == _feedEpoch) loadMoreError.value = '加载更多失败，点击重试';
     } finally {
       if (!isClosed && epoch == _feedEpoch) isLoadingMore.value = false;
+    }
+  }
+
+  void _appendFeedItems(List<BaseRcmdVideoItemModel> next) {
+    items.addAll(next.where((v) => _queued.add(v.aid!)));
+    while (_queued.length > 1000) {
+      _queued.remove(_queued.first);
     }
   }
 
@@ -515,69 +521,70 @@ class ShortVideoController extends GetxController {
           // Supplement advertised streams like the ordinary player; failure
           // must not discard already playable qualities.
           try {
-            if (await load(missing) case Success(response: final additional)) {
+            if (await load(missing).timeout(const Duration(seconds: 2))
+                case Success(response: final additional)) {
               response.dash!.video!.merge(additional.dash?.video);
             }
           } catch (_) {}
         }
       }
-      final source = _pickSource(
-        response,
-        quality: await PlaybackQuality.preferred,
-      );
-      final qualityUrls = <int, String>{};
-      for (final video in response.dash?.video ?? []) {
-        final selected = _pickSource(response, quality: video.id);
-        if (selected != null && selected.$3 == video.id) {
-          qualityUrls[video.id] = selected.$1;
+      final preferred = await PlaybackQuality.preferred;
+      final dash = response.dash;
+      final streams = <int, (VideoItem, String)>{};
+      for (final video in dash?.video ?? const <VideoItem>[]) {
+        final existing = streams[video.id];
+        if (existing != null &&
+            (existing.$1.codecid == 7 || video.codecid != 7)) {
+          continue;
+        }
+        if (video.playUrls.firstOrNull case final url?) {
+          streams[video.id] = (video, url);
         }
       }
-      if (source == null) throw StateError('未获取到可用播放地址');
-      return ShortVideoSource(
-        url: source.$1,
-        cid: cid,
-        isVertical: source.$2 ?? isVertical,
-        aspectRatio: source.$4 ?? pageAspectRatio,
-        quality: source.$3,
-        qualityUrls: qualityUrls.isEmpty ? {source.$3: source.$1} : qualityUrls,
-      );
-    }
-    throw StateError(result.toString());
-  }
-
-  (String, bool?, int, double?)? _pickSource(
-    PlayUrlModel playUrl, {
-    required int quality,
-  }) {
-    final dash = playUrl.dash;
-    if (dash?.video case final videos? when videos.isNotEmpty) {
-      final target = videos.findTargetMedia((e) => e.id, quality).id;
-      final video = videos.firstWhere(
-        (e) => e.id == target && e.codecid == 7,
-        orElse: () => videos.firstWhere((e) => e.id == target),
-      );
-      final videoUrl = video.playUrls.firstOrNull;
-      if (videoUrl != null) {
-        final audioUrl = dash?.audio?.firstOrNull?.playUrls.firstOrNull;
-        final mediaUrl = audioUrl == null
-            ? videoUrl
-            : 'edl://!no_chapters;%${videoUrl.length}%$videoUrl;'
-                  '!new_stream;!no_chapters;%${audioUrl.length}%$audioUrl';
-        final width = video.width;
-        final height = video.height;
-        return (
-          mediaUrl,
-          width != null && height != null ? height > width : null,
-          video.id,
-          width != null && height != null && width > 0 && height > 0
+      if (streams.isNotEmpty) {
+        final audio = dash?.audio?.firstOrNull?.playUrls.firstOrNull;
+        final urls = streams.map((quality, stream) {
+          final video = stream.$2;
+          return MapEntry(
+            quality,
+            audio == null
+                ? video
+                : 'edl://!no_chapters;%${video.length}%$video;'
+                      '!new_stream;!no_chapters;%${audio.length}%$audio',
+          );
+        });
+        final quality = streams.keys.toList().findTargetMedia(
+          (id) => id,
+          preferred,
+        );
+        final (video, _) = streams[quality]!;
+        final width = video.width ?? 0;
+        final height = video.height ?? 0;
+        return ShortVideoSource(
+          url: urls[quality]!,
+          cid: cid,
+          isVertical: width > 0 && height > 0 ? height > width : isVertical,
+          aspectRatio: width > 0 && height > 0
               ? width / height
-              : null,
+              : pageAspectRatio,
+          quality: quality,
+          qualityUrls: urls,
         );
       }
+      if (response.durl?.firstOrNull?.playUrls.firstOrNull case final url?) {
+        final quality = response.quality ?? preferred;
+        return ShortVideoSource(
+          url: url,
+          cid: cid,
+          isVertical: isVertical,
+          aspectRatio: pageAspectRatio,
+          quality: quality,
+          qualityUrls: {quality: url},
+        );
+      }
+      throw StateError('未获取到可用播放地址');
     }
-
-    final durl = playUrl.durl?.firstOrNull?.playUrls.firstOrNull;
-    return durl == null ? null : (durl, null, playUrl.quality ?? quality, null);
+    throw StateError(result.toString());
   }
 
   String _friendlyError(Object error) {

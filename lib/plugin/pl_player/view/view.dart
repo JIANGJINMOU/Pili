@@ -1169,7 +1169,8 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     final curPos =
         plPlayerController.seekToPos?.inMilliseconds ??
         plPlayerController.seekPosition.value * 1000;
-    final posDelta = (plPlayerController.sliderScale * dx / maxWidth).round();
+    final scale = Pref.slideSeekRangeMs(plPlayerController.durationInMilliseconds);
+    final posDelta = (scale * dx / maxWidth).round();
     final newPos = (curPos + posDelta).clamp(
       0,
       plPlayerController.durationInMilliseconds,

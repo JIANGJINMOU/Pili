@@ -593,13 +593,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   late final enableQuickDouble = Pref.enableQuickDouble;
   late final fullScreenGestureReverse = Pref.fullScreenGestureReverse;
 
-  late final isRelative = Pref.useRelativeSlide;
-  late final offset = isRelative
-      ? Pref.sliderDuration / 100
-      : Pref.sliderDuration * 1000;
-
-  num get sliderScale => isRelative ? durationInMilliseconds * offset : offset;
-
   // 播放顺序相关
   late PlayRepeat playRepeat = Pref.playRepeat;
 
