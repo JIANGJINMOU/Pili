@@ -54,7 +54,7 @@ List<SettingsModel> get shortVideoSettings => [
   const WidgetModel(searchTitle: '画面比例与适配', child: ShortVideoDisplaySetting()),
   const SwitchModel(
     title: '清屏播放',
-    subtitle: '默认隐藏竖屏控件；双击画面显示或隐藏',
+    subtitle: '默认隐藏竖屏控件；支持横滑调进度、左右滑调亮度与音量',
     leading: Icon(Icons.hide_source_outlined),
     setKey: SettingBoxKey.shortVideoCleanScreen,
   ),
@@ -72,6 +72,19 @@ List<SettingsModel> get shortVideoSettings => [
     items: ShortVideoSwipeStyle.values,
     onSelected: (value, setState) {
       GStorage.setting.put(SettingBoxKey.shortVideoSwipeStyle, value.name);
+      setState();
+    },
+  ),
+  PopupModel<ShortVideoDoubleTapAction>(
+    title: '双击画面行为',
+    leading: const Icon(Icons.touch_app_outlined),
+    value: () => ShortVideoPreferences.read().doubleTapAction,
+    items: ShortVideoDoubleTapAction.values,
+    onSelected: (value, setState) {
+      GStorage.setting.put(
+        SettingBoxKey.shortVideoDoubleTapAction,
+        value.name,
+      );
       setState();
     },
   ),

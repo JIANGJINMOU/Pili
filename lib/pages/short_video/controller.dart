@@ -1,7 +1,14 @@
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/connectivity_utils.dart';
+import 'package:PiliPlus/utils/global_data.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:PiliPlus/utils/recommend_filter.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/user_whitelist.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
 
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:PiliPlus/pages/short_video/search_feed.dart';
 
@@ -35,6 +42,7 @@ class ShortVideoSource {
     this.aspectRatio,
     this.quality = 64,
     this.qualityUrls = const {},
+    this.volume,
   });
 
   final String url;
@@ -47,6 +55,7 @@ class ShortVideoSource {
       : (isVertical ? 9 / 16 : 16 / 9);
   final int quality;
   final Map<int, String> qualityUrls;
+  final Volume? volume;
 
   int qualityFor(int preferred) => qualityUrls.isEmpty
       ? quality
@@ -232,6 +241,24 @@ class ShortVideoController extends GetxController {
 
   Future<void> get flushProfile => _writes;
 
+  /// Exit search mode and return to the recommendation feed in-place.
+  Future<void> exitSearch() async {
+    if (isClosed || !isSearchFeed) return;
+    _feedEpoch++;
+    searchFeed = null;
+    _creatorFeed = null;
+    _launch = null;
+    _launchPosition = Duration.zero;
+    _refreshingVertical = null;
+    _refill = null;
+    _pool.clear();
+    _sourceCache.clear();
+    _queued.clear();
+    items.clear();
+    launchRevision.value++;
+    await refreshFeed();
+  }
+
   Future<void> refreshFeed() async {
     if (isSearchFeed) {
       if (isInitialLoading.value || isClosed) return;
@@ -318,22 +345,51 @@ class ShortVideoController extends GetxController {
     return request;
   }
 
+  bool _isGloballyBlocked(BaseRcmdVideoItemModel item) {
+    try {
+      final mid = item.owner.mid;
+      if (mid != null &&
+          !UserWhitelist.contains(mid) &&
+          GlobalData().blackMids.contains(mid)) {
+        return true;
+      }
+      if (RecommendFilter.filterWithExempt(item)) {
+        return true;
+      }
+    } catch (_) {
+      // Allow isolated unit tests without opened Hive settings boxes.
+    }
+    return false;
+  }
+
   Future<void> _fillPool(int epoch, int target) async {
-    for (var batch = 0; batch < 3 && _pool.length < target; batch++) {
+    final orientationFiltered =
+        preferences.onlyVertical || preferences.onlyHorizontal;
+    final maxBatches = orientationFiltered ? 8 : 3;
+    var emptyBatches = 0;
+    for (var batch = 0; batch < maxBatches && _pool.length < target; batch++) {
       final result = await _metadataLoader(_freshIdx++);
       if (isClosed || epoch != _feedEpoch) return;
       if (result case Success(:final response)) {
+        final before = _pool.length;
         for (final item in response) {
           if (!ShortVideoCandidate.playable(item) ||
               _queued.contains(item.aid) ||
               profile.recent.contains(item.aid) ||
-              profile.disliked.contains(item.aid)) {
+              profile.disliked.contains(item.aid) ||
+              _isGloballyBlocked(item)) {
             continue;
           }
           final candidate = ShortVideoCandidate(item);
           if (!preferences.acceptOrientation(candidate.vertical)) continue;
           _pool.putIfAbsent(candidate.aid, () => candidate);
           if (_pool.length >= 100) break;
+        }
+        if (_pool.length == before) {
+          emptyBatches++;
+          if (emptyBatches >= 3) break;
+        } else {
+          emptyBatches = 0;
         }
       } else {
         if (_pool.isEmpty) throw StateError('推荐加载失败，请重试');
@@ -478,17 +534,29 @@ class ShortVideoController extends GetxController {
     return future;
   }
 
+  Future<ShortVideoSource> sourceForPart(BaseRcmdVideoItemModel item, int cid) {
+    if (item.aid == null) {
+      return Future.error(StateError('视频缺少 aid'));
+    }
+    return Future<ShortVideoSource>.sync(
+      () => sourceResolver != null
+          ? sourceResolver!(item)
+          : _resolveSource(item, cidOverride: cid),
+    );
+  }
+
   void invalidateSource(BaseRcmdVideoItemModel item) {
     final aid = item.aid;
     if (aid != null) _sourceCache.remove(aid);
   }
 
   Future<ShortVideoSource> _resolveSource(
-    BaseRcmdVideoItemModel item,
-  ) async {
+    BaseRcmdVideoItemModel item, {
+    int? cidOverride,
+  }) async {
     final aid = item.aid!;
     final bvid = item.bvid ?? IdUtils.av2bv(aid);
-    var cid = item.cid;
+    var cid = cidOverride ?? item.cid;
     double? pageAspectRatio;
     var isVertical = item.uri?.isVerticalFromUri == true;
 
@@ -505,6 +573,10 @@ class ShortVideoController extends GetxController {
     }
 
     final tryLook = !Accounts.video.isLogin && Pref.p1080;
+    var voiceBalance = false;
+    try {
+      voiceBalance = Platform.isAndroid && Pref.audioNormalization != '0';
+    } catch (_) {}
     Future<LoadingState<PlayUrlModel>> load(int quality) => VideoHttp.videoUrl(
       avid: aid,
       bvid: bvid,
@@ -512,6 +584,7 @@ class ShortVideoController extends GetxController {
       qn: quality,
       tryLook: tryLook,
       videoType: VideoType.ugc,
+      voiceBalance: voiceBalance,
     );
     final result = await load(VideoQuality.hdrVivid.code);
     if (result case Success(:final response)) {
@@ -528,29 +601,71 @@ class ShortVideoController extends GetxController {
           } catch (_) {}
         }
       }
-      final preferred = await PlaybackQuality.preferred;
+      final isWiFi = PlatformUtils.isMobile
+          ? await ConnectivityUtils.isWiFi
+          : true;
+      final preferred = PlaybackQuality.forNetwork(isWiFi);
+      final preferCodecs = isWiFi
+          ? Pref.preferCodecs
+          : Pref.preferCodecsCellular;
+      final preferAudioQa = isWiFi
+          ? Pref.defaultAudioQa
+          : Pref.defaultAudioQaCellular;
       final dash = response.dash;
-      final streams = <int, (VideoItem, String)>{};
+      final byQuality = <int, List<VideoItem>>{};
       for (final video in dash?.video ?? const <VideoItem>[]) {
-        final existing = streams[video.id];
-        if (existing != null &&
-            (existing.$1.codecid == 7 || video.codecid != 7)) {
-          continue;
+        if (video.playUrls.isNotEmpty) {
+          (byQuality[video.id] ??= []).add(video);
         }
-        if (video.playUrls.firstOrNull case final url?) {
-          streams[video.id] = (video, url);
+      }
+      final streams = <int, (VideoItem, String)>{};
+      for (final entry in byQuality.entries) {
+        final candidates = entry.value;
+        VideoItem chosen = candidates.first;
+        final codecNames = candidates
+            .map((v) => v.codecs)
+            .whereType<String>()
+            .where((c) => c.isNotEmpty)
+            .toList();
+        if (codecNames.isNotEmpty && preferCodecs.isNotEmpty) {
+          final targetDecode = VideoUtils.selectCodec(codecNames, preferCodecs);
+          chosen = candidates.firstWhere(
+            (v) =>
+                v.codecs != null &&
+                targetDecode.codes.any(v.codecs!.startsWith),
+            orElse: () => candidates.first,
+          );
+        } else {
+          chosen = candidates.firstWhere(
+            (v) => v.codecid == 12 || v.codecid == 7,
+            orElse: () => candidates.first,
+          );
+        }
+        final cdnUrl = VideoUtils.getCdnUrl(chosen.playUrls);
+        if (cdnUrl.isNotEmpty) {
+          streams[entry.key] = (chosen, cdnUrl);
         }
       }
       if (streams.isNotEmpty) {
-        final audio = dash?.audio?.firstOrNull?.playUrls.firstOrNull;
+        String? audioUrl;
+        final audios = dash?.audio;
+        if (audios != null && audios.isNotEmpty) {
+          final targetAudio = VideoUtils.findTargetAudio(audios, preferAudioQa);
+          if (targetAudio.playUrls.isNotEmpty) {
+            audioUrl = VideoUtils.getCdnUrl(
+              targetAudio.playUrls,
+              isAudio: true,
+            );
+          }
+        }
         final urls = streams.map((quality, stream) {
           final video = stream.$2;
           return MapEntry(
             quality,
-            audio == null
+            audioUrl == null || audioUrl.isEmpty
                 ? video
                 : 'edl://!no_chapters;%${video.length}%$video;'
-                      '!new_stream;!no_chapters;%${audio.length}%$audio',
+                      '!new_stream;!no_chapters;%${audioUrl.length}%$audioUrl',
           );
         });
         final quality = streams.keys.toList().findTargetMedia(
@@ -569,9 +684,12 @@ class ShortVideoController extends GetxController {
               : pageAspectRatio,
           quality: quality,
           qualityUrls: urls,
+          volume: response.volume,
         );
       }
-      if (response.durl?.firstOrNull?.playUrls.firstOrNull case final url?) {
+      if (response.durl?.firstOrNull case final durl?
+          when durl.playUrls.isNotEmpty) {
+        final url = VideoUtils.getCdnUrl(durl.playUrls);
         final quality = response.quality ?? preferred;
         return ShortVideoSource(
           url: url,
@@ -580,6 +698,7 @@ class ShortVideoController extends GetxController {
           aspectRatio: pageAspectRatio,
           quality: quality,
           qualityUrls: {quality: url},
+          volume: response.volume,
         );
       }
       throw StateError('未获取到可用播放地址');

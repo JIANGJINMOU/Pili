@@ -22,7 +22,7 @@ class GlobalData {
 
   Map<int, String> recommendBlockedMids = Pref.recommendBlockedMids;
 
-  bool dynamicsWaterfallFlow = Pref.dynamicsWaterfallFlow;
+  late bool dynamicsWaterfallFlow = Pref.dynamicsWaterfallFlow;
 
   bool showMedal = Pref.showMedal;
 

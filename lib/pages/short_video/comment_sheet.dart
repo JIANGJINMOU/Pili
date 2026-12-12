@@ -3,16 +3,31 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
+import 'package:PiliPlus/common/widgets/image_grid/image_grid_view.dart';
+import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
+    show Mode, ReplyInfo;
+import 'package:PiliPlus/grpc/reply.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/reply.dart';
 import 'package:PiliPlus/pages/short_video/comment_layout.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/image_type.dart';
+import 'package:PiliPlus/models_new/reply/content.dart';
+import 'package:PiliPlus/models_new/reply/cursor.dart';
 import 'package:PiliPlus/models_new/reply/data.dart';
+import 'package:PiliPlus/models_new/reply/level_info.dart';
+import 'package:PiliPlus/models_new/reply/member.dart';
+import 'package:PiliPlus/models_new/reply/pagination_reply.dart';
+import 'package:PiliPlus/models_new/reply/picture.dart';
 import 'package:PiliPlus/models_new/reply/reply.dart';
+import 'package:PiliPlus/models_new/reply/reply_control.dart';
 import 'package:PiliPlus/models_new/reply2reply/data.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/date_utils.dart';
+import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
+import 'package:PiliPlus/utils/user_whitelist.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -70,6 +85,179 @@ Future<LoadingState<void>> _sendShortVideoComment({
   return result.isSuccess ? const Success(null) : Error(result.toString());
 }
 
+/// Convert a gRPC [ReplyInfo] into the portrait comment model, preserving
+/// emotes, pictures, user level, location, and preview sub-replies.
+ReplyItemModel replyInfoToShortVideoModel(ReplyInfo info) {
+  final member = info.member;
+  final content = info.content;
+  Map<String, ({String url, double size})>? emotes;
+  if (content.emotes.isNotEmpty) {
+    emotes = {
+      for (final entry in content.emotes.entries)
+        entry.key: (
+          url: entry.value.hasWebpUrl()
+              ? entry.value.webpUrl
+              : entry.value.hasGifUrl()
+              ? entry.value.gifUrl
+              : entry.value.url,
+          size: (entry.value.size.toInt() > 0 ? entry.value.size.toInt() : 1) *
+              20.0,
+        ),
+    };
+  }
+  final pictures = content.pictures.isEmpty
+      ? null
+      : content.pictures
+            .map(
+              (pic) => ReplyPicture(
+                imgSrc: pic.imgSrc,
+                imgWidth: pic.imgWidth.toInt(),
+                imgHeight: pic.imgHeight.toInt(),
+                imgSize: pic.imgSize,
+                playGifThumbnail: pic.playGifThumbnail,
+              ),
+            )
+            .toList();
+  final timeDesc = info.replyControl.timeDesc.isNotEmpty
+      ? info.replyControl.timeDesc
+      : (info.ctime.toInt() > 0
+            ? DateFormatUtils.dateFormat(info.ctime.toInt())
+            : null);
+  return ReplyItemModel(
+    rpid: info.id.toInt(),
+    oid: info.oid.toInt(),
+    type: info.type.toInt(),
+    mid: info.mid.toInt(),
+    root: info.root.toInt(),
+    parent: info.parent.toInt(),
+    count: info.count.toInt(),
+    rcount: info.count.toInt(),
+    ctime: info.ctime.toInt(),
+    like: info.like.toInt(),
+    action: info.replyControl.action.toInt(),
+    member: ReplyMember(
+      mid: member.mid.toString(),
+      uname: member.name,
+      avatar: member.face,
+      levelInfo: LevelInfo(currentLevel: member.level.toInt()),
+    ),
+    content: ReplyContent(
+      message: content.message,
+      pictures: pictures,
+      emotes: emotes,
+    ),
+    replyControl: ReplyControl(
+      timeDesc: timeDesc,
+      location: info.replyControl.hasLocation()
+          ? info.replyControl.location
+          : null,
+    ),
+    replies: info.replies.isEmpty
+        ? null
+        : info.replies.map(replyInfoToShortVideoModel).toList(),
+  );
+}
+
+/// Apply the app's comment filter rules (blocked UIDs, blacklist, min level,
+/// message & username regexes, whitelist) to portrait replies.
+bool shouldHideShortVideoReply(ReplyItemModel item) {
+  try {
+    final mid = item.mid ?? int.tryParse(item.member?.mid ?? '');
+    if (mid != null) {
+      if (ReplyGrpc.replyBlockedMids.isNotEmpty &&
+          ReplyGrpc.replyBlockedMids.containsKey(mid)) {
+        return true;
+      }
+      if (UserWhitelist.contains(mid)) return false;
+      if (GlobalData().blackMids.contains(mid)) return true;
+    }
+    final level = item.member?.levelInfo?.currentLevel;
+    if (ReplyGrpc.replyMinLevel > 0 &&
+        level != null &&
+        level < ReplyGrpc.replyMinLevel) {
+      return true;
+    }
+    final message = item.content?.message ?? '';
+    if (ReplyGrpc.enableFilter &&
+        ReplyGrpc.replyRegExp.any((r) => r.hasMatch(message))) {
+      return true;
+    }
+    final uname = item.member?.uname ?? '';
+    if (ReplyGrpc.enableUpNameFilter &&
+        uname.isNotEmpty &&
+        ReplyGrpc.replyUpNameRegExp.any((r) => r.hasMatch(uname))) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+String _displayReplyUserName(ReplyMember? member) {
+  final raw = member?.uname?.trim();
+  final fallback = raw?.isNotEmpty == true ? raw! : '用户';
+  final mid = int.tryParse(member?.mid ?? '');
+  try {
+    return remarkedName(mid, fallback);
+  } catch (_) {
+    return fallback;
+  }
+}
+
+/// Default gRPC loader for portrait main comments: applies all user filters
+/// and returns full emotes, pictures, top replies, and accurate cursor counts.
+Future<LoadingState<ReplyData>> loadShortVideoReplies({
+  required bool isLogin,
+  required int oid,
+  required String nextOffset,
+  required int type,
+  required int page,
+  int sort = 1,
+}) async {
+  final res = await ReplyGrpc.mainList(
+    type: type,
+    oid: oid,
+    mode: sort == 0 ? Mode.MAIN_LIST_TIME : Mode.MAIN_LIST_HOT,
+    offset: nextOffset.isEmpty ? null : nextOffset,
+  );
+  return switch (res) {
+    Success(:final response) => Success(
+      ReplyData(
+        cursor: ReplyCursor(
+          allCount: response.subjectControl.count.toInt(),
+          isEnd:
+              response.cursor.isEnd ||
+              response.paginationReply.nextOffset.isEmpty,
+          paginationReply: PaginationReply(
+            nextOffset: response.paginationReply.nextOffset,
+          ),
+        ),
+        topReplies: response.hasUpTop()
+            ? [replyInfoToShortVideoModel(response.upTop)]
+            : null,
+        replies: response.replies.map(replyInfoToShortVideoModel).toList(),
+      ),
+    ),
+    Error(:final errMsg, :final code) => Error(errMsg, code: code),
+    Loading() => LoadingState.loading(),
+  };
+}
+
+Future<LoadingState<ReplyReplyData>> loadShortVideoThread({
+  required bool isLogin,
+  required int oid,
+  required int root,
+  required int pageNum,
+  required int type,
+  bool isCheck = false,
+}) => ReplyHttp.replyReplyList(
+  isLogin: isLogin,
+  oid: oid,
+  root: root,
+  pageNum: pageNum,
+  type: type,
+  isCheck: isCheck,
+);
+
 Future<void> showShortVideoComments({
   required BuildContext context,
   required int aid,
@@ -78,8 +266,10 @@ Future<void> showShortVideoComments({
   double? videoAspectRatio,
   AnimationController? transitionAnimationController,
   ValueChanged<double>? onSheetExtentChanged,
-  ShortVideoReplyLoader loadReplies = ReplyHttp.replyList,
-  ShortVideoThreadLoader loadThread = ReplyHttp.replyReplyList,
+  Future<void> Function(int mid)? onOpenUser,
+  Future<void> Function(Duration position)? onSeekTo,
+  ShortVideoReplyLoader loadReplies = loadShortVideoReplies,
+  ShortVideoThreadLoader loadThread = loadShortVideoThread,
   ShortVideoCommentSender sendComment = _sendShortVideoComment,
   ShortVideoCommentLiker likeComment = ReplyHttp.likeReply,
 }) {
@@ -127,6 +317,8 @@ Future<void> showShortVideoComments({
             sendComment: sendComment,
             likeComment: likeComment,
             commentCount: commentCount,
+            onOpenUser: onOpenUser,
+            onSeekTo: onSeekTo,
             onClose: () => Navigator.of(sheetContext).pop(),
             onCountChanged: onCountChanged,
           ),
@@ -148,6 +340,8 @@ class _ShortVideoCommentSheet extends StatefulWidget {
     required this.commentCount,
     required this.onClose,
     required this.onCountChanged,
+    this.onOpenUser,
+    this.onSeekTo,
     this.root,
     this.onBack,
     this.onReplySent,
@@ -165,6 +359,8 @@ class _ShortVideoCommentSheet extends StatefulWidget {
   final VoidCallback? onBack;
   final VoidCallback? onReplySent;
   final VoidCallback? onLikeChanged;
+  final Future<void> Function(int mid)? onOpenUser;
+  final Future<void> Function(Duration position)? onSeekTo;
   final bool focusComposer;
   final int commentCount;
   final VoidCallback onClose;
@@ -279,6 +475,25 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
         } else {
           throw result;
         }
+      } else if (identical(widget.loadThread, loadShortVideoThread)) {
+        final result = await ReplyGrpc.detailList(
+          type: 1,
+          oid: widget.aid,
+          root: root.rpid!,
+          rpid: 0,
+          mode: Mode.MAIN_LIST_TIME,
+          offset: _nextOffset.isEmpty ? null : _nextOffset,
+        );
+        if (result case Success(:final response)) {
+          incoming = response.root.replies
+              .map(replyInfoToShortVideoModel)
+              .toList();
+          total = response.root.count.toInt();
+          nextOffset = response.paginationReply.nextOffset;
+          isEnd = response.cursor.isEnd || nextOffset.isEmpty;
+        } else {
+          throw result;
+        }
       } else {
         final result = await widget.loadThread(
           isLogin: Accounts.main.isLogin,
@@ -304,6 +519,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
           ? <int>{}
           : _comments.map((item) => item.rpid).whereType<int>().toSet();
       final unique = incoming.where((item) {
+        if (shouldHideShortVideoReply(item)) return false;
         final id = item.rpid;
         return id == null || known.add(id);
       });
@@ -514,6 +730,8 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
                   sendComment: widget.sendComment,
                   likeComment: widget.likeComment,
                   pendingLikes: _pendingLikes,
+                  onOpenUser: widget.onOpenUser,
+                  onSeekTo: widget.onSeekTo,
                   onLikeChanged: () {
                     if (mounted) setState(() {});
                   },
@@ -637,6 +855,8 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
                       item: root,
                       onLike: () => _toggleCommentLike(root),
                       onReply: () => _selectReply(root),
+                      onOpenUser: widget.onOpenUser,
+                      onSeekTo: widget.onSeekTo,
                     ),
                     Divider(height: 1, color: colorScheme.outlineVariant),
                   ],
@@ -736,6 +956,8 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
       item: _comments[index],
       onLike: () => _toggleCommentLike(_comments[index]),
       onReply: () => _selectReply(_comments[index]),
+      onOpenUser: widget.onOpenUser,
+      onSeekTo: widget.onSeekTo,
       onOpenThread: widget.root == null
           ? () => _openThread(_comments[index])
           : null,
@@ -756,7 +978,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
                 children: [
                   Expanded(
                     child: Text(
-                      '回复 @${_replyTo!.member?.uname ?? '用户'}',
+                      '回复 @${_displayReplyUserName(_replyTo!.member)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: colorScheme.primary),
@@ -796,7 +1018,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
                           ? '登录后参与评论'
                           : widget.root == null
                           ? '留下你的精彩评论…'
-                          : '回复 @${(_replyTo ?? widget.root)!.member?.uname ?? '用户'}',
+                          : '回复 @${_displayReplyUserName((_replyTo ?? widget.root)!.member)}',
                       isDense: true,
                       filled: true,
                       fillColor: colorScheme.surfaceContainerHighest,
@@ -844,28 +1066,44 @@ class _ShortCommentTile extends StatelessWidget {
     required this.onLike,
     required this.onReply,
     this.onOpenThread,
+    this.onOpenUser,
+    this.onSeekTo,
   });
 
   final ReplyItemModel item;
   final VoidCallback onLike;
   final VoidCallback onReply;
   final VoidCallback? onOpenThread;
+  final Future<void> Function(int mid)? onOpenUser;
+  final Future<void> Function(Duration position)? onSeekTo;
+
+  void _openUserProfile(String? rawMid) {
+    final mid = int.tryParse(rawMid ?? '');
+    if (mid == null || mid <= 0) return;
+    if (onOpenUser case final open?) {
+      unawaited(open(mid));
+    } else {
+      Get.toNamed('/member?mid=$mid');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final member = item.member;
-    final replies = item.replies ?? const <ReplyItemModel>[];
+    final replies = (item.replies ?? const <ReplyItemModel>[])
+        .where((r) => !shouldHideShortVideoReply(r))
+        .toList();
+    final pictures = item.content?.pictures
+        ?.where((p) => p.imgSrc?.isNotEmpty == true)
+        .toList();
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 9),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           GestureDetector(
-            onTap: () {
-              final mid = member?.mid;
-              if (mid != null) Get.toNamed('/member?mid=$mid');
-            },
+            onTap: () => _openUserProfile(member?.mid),
             child: ClipOval(
               child: NetworkImgLayer(
                 src: member?.avatar,
@@ -880,22 +1118,40 @@ class _ShortCommentTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  member?.uname ?? '用户',
-                  style: TextStyle(
-                    color: colorScheme.outline,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                GestureDetector(
+                  onTap: () => _openUserProfile(member?.mid),
+                  child: Text(
+                    _displayReplyUserName(member),
+                    style: TextStyle(
+                      color: colorScheme.outline,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 4),
                 InkWell(
                   onTap: item.rpid == null ? null : onReply,
-                  child: Text(
-                    item.content?.message ?? '',
-                    style: const TextStyle(fontSize: 15, height: 1.35),
+                  child: _ShortCommentMessage(
+                    message: item.content?.message ?? '',
+                    emotes: item.content?.emotes,
+                    onSeekTo: onSeekTo,
                   ),
                 ),
+                if (pictures != null && pictures.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  ImageGridView(
+                    picArr: pictures
+                        .map(
+                          (pic) => ImageModel(
+                            url: pic.imgSrc!,
+                            width: pic.imgWidth,
+                            height: pic.imgHeight,
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ],
                 const SizedBox(height: 5),
                 Text(
                   [item.replyControl?.timeDesc, item.replyControl?.location]
@@ -938,14 +1194,18 @@ class _ShortCommentTile extends StatelessWidget {
                                 TextSpan(
                                   children: [
                                     TextSpan(
-                                      text: '${reply.member?.uname ?? '用户'}：',
+                                      text:
+                                          '${_displayReplyUserName(reply.member)}：',
                                       style: TextStyle(
                                         color: colorScheme.primary,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    TextSpan(
-                                      text: reply.content?.message ?? '',
+                                    ..._buildCommentSpans(
+                                      reply.content?.message ?? '',
+                                      emotes: reply.content?.emotes,
+                                      colorScheme: colorScheme,
+                                      fontSize: 13,
                                     ),
                                   ],
                                 ),
@@ -1004,6 +1264,161 @@ class _ShortCommentTile extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+final _commentTimestampPattern = RegExp(
+  r'(?<![:：\d])(?:(\d{1,2})[:：])?([0-5]?\d)[:：]([0-5]\d)(?![:：\d])',
+);
+
+Duration? parseCommentTimestamp(String text) {
+  final match = _commentTimestampPattern.firstMatch(text);
+  if (match == null || match.group(0) != text) return null;
+  final hours = match.group(1) != null ? int.parse(match.group(1)!) : 0;
+  final minutes = int.parse(match.group(2)!);
+  final seconds = int.parse(match.group(3)!);
+  return Duration(hours: hours, minutes: minutes, seconds: seconds);
+}
+
+List<InlineSpan> _buildCommentSpans(
+  String message, {
+  Map<String, ({String url, double size})>? emotes,
+  required ColorScheme colorScheme,
+  double fontSize = 15,
+  Future<void> Function(Duration position)? onSeekTo,
+  List<TapGestureRecognizer>? recognizers,
+}) {
+  if (message.isEmpty) return const [];
+  final tokens = <String>[
+    if (emotes != null && emotes.isNotEmpty) ...emotes.keys.map(RegExp.escape),
+    if (onSeekTo != null) _commentTimestampPattern.pattern,
+    r'@[\w\u4e00-\u9fff\-]+',
+  ];
+  final pattern = RegExp(tokens.join('|'));
+  final spans = <InlineSpan>[];
+  var cursor = 0;
+  for (final match in pattern.allMatches(message)) {
+    if (match.start > cursor) {
+      spans.add(TextSpan(text: message.substring(cursor, match.start)));
+    }
+    final token = match.group(0)!;
+    if (emotes != null && emotes.containsKey(token)) {
+      final emote = emotes[token]!;
+      final dim = fontSize < 15 ? fontSize + 4 : emote.size;
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 1),
+            child: NetworkImgLayer(
+              src: emote.url,
+              width: dim,
+              height: dim,
+              type: ImageType.emote,
+            ),
+          ),
+        ),
+      );
+    } else if (onSeekTo != null) {
+      final pos = parseCommentTimestamp(token);
+      if (pos != null) {
+        final recognizer = TapGestureRecognizer()
+          ..onTap = () => unawaited(onSeekTo(pos));
+        recognizers?.add(recognizer);
+        spans.add(
+          TextSpan(
+            text: token,
+            style: TextStyle(
+              color: colorScheme.primary,
+              fontWeight: FontWeight.w600,
+            ),
+            recognizer: recognizer,
+          ),
+        );
+      } else if (token.startsWith('@')) {
+        spans.add(
+          TextSpan(
+            text: token,
+            style: TextStyle(color: colorScheme.primary),
+          ),
+        );
+      } else {
+        spans.add(TextSpan(text: token));
+      }
+    } else if (token.startsWith('@')) {
+      spans.add(
+        TextSpan(
+          text: token,
+          style: TextStyle(color: colorScheme.primary),
+        ),
+      );
+    } else {
+      spans.add(TextSpan(text: token));
+    }
+    cursor = match.end;
+  }
+  if (cursor < message.length) {
+    spans.add(TextSpan(text: message.substring(cursor)));
+  }
+  return spans;
+}
+
+class _ShortCommentMessage extends StatefulWidget {
+  const _ShortCommentMessage({
+    required this.message,
+    this.emotes,
+    this.onSeekTo,
+  });
+
+  final String message;
+  final Map<String, ({String url, double size})>? emotes;
+  final Future<void> Function(Duration position)? onSeekTo;
+
+  @override
+  State<_ShortCommentMessage> createState() => _ShortCommentMessageState();
+}
+
+class _ShortCommentMessageState extends State<_ShortCommentMessage> {
+  final List<TapGestureRecognizer> _recognizers = [];
+
+  void _disposeRecognizers() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _disposeRecognizers();
+    final hasRich =
+        (widget.emotes?.isNotEmpty ?? false) ||
+        widget.message.contains('@') ||
+        (widget.onSeekTo != null &&
+            _commentTimestampPattern.hasMatch(widget.message));
+    if (!hasRich) {
+      return Text(
+        widget.message,
+        style: const TextStyle(fontSize: 15, height: 1.35),
+      );
+    }
+    final spans = _buildCommentSpans(
+      widget.message,
+      emotes: widget.emotes,
+      colorScheme: Theme.of(context).colorScheme,
+      onSeekTo: widget.onSeekTo,
+      recognizers: _recognizers,
+    );
+    return Text.rich(
+      TextSpan(children: spans),
+      style: const TextStyle(fontSize: 15, height: 1.35),
     );
   }
 }

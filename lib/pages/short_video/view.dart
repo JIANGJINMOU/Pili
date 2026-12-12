@@ -25,14 +25,21 @@ import 'package:PiliPlus/pages/short_video/recommendation/watch_session.dart';
 import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
-import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/loading_state.dart';
-import 'package:PiliPlus/http/reply.dart';
+import 'package:PiliPlus/http/user.dart';
 import 'package:PiliPlus/http/video.dart';
+import 'package:PiliPlus/models/common/audio_normalization.dart';
 import 'package:PiliPlus/models/common/image_type.dart';
+import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/model_rec_video_item.dart';
+import 'package:PiliPlus/models_new/video/video_detail/data.dart';
+import 'package:PiliPlus/models_new/video/video_detail/episode.dart';
+import 'package:PiliPlus/models_new/video/video_detail/page.dart';
 import 'package:PiliPlus/pages/short_video/comment_sheet.dart';
 import 'package:PiliPlus/pages/short_video/controller.dart';
+import 'package:PiliPlus/pages/short_video/danmaku_input.dart';
+import 'package:PiliPlus/pages/short_video/detail_sheet.dart';
+import 'package:PiliPlus/pages/short_video/fav_sheet.dart';
 import 'package:PiliPlus/pages/short_video/pager.dart';
 import 'package:PiliPlus/pages/short_video/player.dart';
 import 'package:PiliPlus/pages/setting/widgets/fixed_speed_setting.dart';
@@ -46,14 +53,18 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/services/account_service.dart';
+import 'package:PiliPlus/services/audio_session.dart';
 import 'package:PiliPlus/services/logger.dart';
+import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
+import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
+import 'package:PiliPlus/utils/utils.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
@@ -552,7 +563,7 @@ class ShortVideoItem extends StatefulWidget {
     this.onPlaybackReady,
     this.setAppBrightness,
     this.preferences = const ShortVideoPreferences(),
-    this.loadReplies = ReplyHttp.replyList,
+    this.loadReplies = loadShortVideoReplies,
     this.playerFactory = createShortVideoPlayer,
   });
 
@@ -584,7 +595,10 @@ class ShortVideoItem extends StatefulWidget {
 enum _ShortVideoPanel { none, coin }
 
 class _ShortVideoItemState extends State<ShortVideoItem>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+    with
+        WidgetsBindingObserver,
+        SingleTickerProviderStateMixin,
+        AudioNormalizationMixin {
   Player? _player;
   ShortVideoWatchSession _watch = ShortVideoWatchSession();
   bool _exposed = false;
@@ -754,6 +768,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   bool _loading = false;
   bool _liked = false;
   bool _likeBusy = false;
+  bool _tripleBusy = false;
   bool _isCoined = false;
   int _userCoinCount = 0;
   bool _coinBusy = false;
@@ -761,12 +776,18 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   bool _favoriteBusy = false;
   bool _isFollowing = false;
   bool _followBusy = false;
+  bool _showDoubleTapLike = false;
+  Timer? _doubleTapLikeTimer;
   late bool _cleanScreen = widget.preferences.cleanScreen;
   late bool _subtitlesEnabled = widget.preferences.subtitlesEnabled;
 
   bool _qualityBusy = false;
   bool _scrubbing = false;
   final _seekPreview = ValueNotifier<Duration?>(null);
+  final ValueNotifier<ShortVideoLocalDanmaku?> _localDanmaku = ValueNotifier(
+    null,
+  );
+  int _localDanmakuSeq = 0;
   double _seekMs = 0;
   double? _dragVolume;
   late bool _danmakuEnabled =
@@ -777,16 +798,43 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       true;
   int? _selectedQuality;
   bool _speeding = false;
+  bool _speedLocked = false;
+  bool _speedLockArmed = false;
+  double _longPressStartY = 0;
   bool _speedMenuOpen = false;
   double _temporaryRate = 1;
   double get _baseRate => widget.preferences.fixedSpeed.enabled
       ? widget.preferences.fixedSpeed.rate
       : _temporaryRate;
-  double get _longPressRate => _baseRate < 2 ? 2 : _baseRate;
+  double get _longPressRate {
+    try {
+      if (Pref.enableAutoLongPressSpeed) {
+        return (_baseRate * 2).clamp(2.0, 5.0);
+      }
+      final configured = Pref.longPressSpeedDefault;
+      if (configured > _baseRate) return configured;
+    } catch (_) {}
+    return _baseRate < 2 ? 2 : _baseRate;
+  }
+
+  bool get _speedLockEnabled {
+    try {
+      return Pref.enableLongPressSpeedLock;
+    } catch (_) {
+      return true;
+    }
+  }
+
   String? _error;
   int _generation = 0;
   Future<void>? _prepareFuture;
   bool _metadataLoaded = false;
+  VideoDetailData? _detail;
+  String? _currentPartTitle;
+  int _lastHeartbeatSec = -1;
+  DateTime _lastHeartbeatAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _heartbeatCompleted = false;
+  bool _audioInterrupted = false;
   int _viewCount = 0;
   int _likeCount = 0;
   int _coinCount = 0;
@@ -826,7 +874,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     super.initState();
     _viewCount = widget.item.stat.view ?? 0;
     _likeCount = widget.item.stat.like ?? 0;
-    _replyCount = widget.item.stat.danmu ?? 0;
+    _replyCount = 0;
     _authorMid = widget.item.owner.mid;
     _authorName = widget.item.owner.name;
     _isFollowing = widget.item.isFollowed;
@@ -851,13 +899,15 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     if (oldWidget.preferences.cleanScreen != widget.preferences.cleanScreen) {
       _cleanScreen = widget.preferences.cleanScreen;
     }
-    if ((!widget.active || !_cleanScreen) && _seekPreview.value != null) {
+    if (!widget.active && _seekPreview.value != null) {
       unawaited(_endGestureSeek(commit: false));
     }
     _trackWatch();
     if (!widget.current && !widget.scrolling) {
+      _reportHistory(force: true);
       _settleWatch(leaving: true);
     } else if (!widget.active) {
+      _reportHistory(force: true);
       _settleWatch();
     }
     if (widget.active && _error != null) _reportError();
@@ -886,7 +936,11 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         ? _foreground
         : state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.inactive && _speeding) {
-      _setState(() => _speeding = false);
+      _setState(() {
+        _speeding = false;
+        _speedLocked = false;
+        _speedLockArmed = false;
+      });
       unawaited(_syncPlayback());
     }
     if (_foreground == foreground) return;
@@ -895,7 +949,10 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       unawaited(_endGestureSeek(commit: false));
     }
     _trackWatch();
-    if (!foreground) _settleWatch();
+    if (!foreground) {
+      _reportHistory(force: true);
+      _settleWatch();
+    }
     // Pause immediately: in paused/hidden state Flutter may not build a frame,
     // so waiting for the parent's next rebuild could leave audio running.
     unawaited(_syncPlayback(refreshQuality: foreground));
@@ -904,6 +961,10 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _reportHistory(force: true);
+    AudioSessionHandler.unregisterExternalClient(this);
+    _audioInterrupted = false;
+    _doubleTapLikeTimer?.cancel();
     _cancelRecoveryTimers();
     unawaited(PlaybackWakelock.set(this, false));
     _generation++;
@@ -916,7 +977,91 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     _commentExtent.dispose();
     _positionNotifier.dispose();
     _seekPreview.dispose();
+    _localDanmaku.dispose();
     super.dispose();
+  }
+
+  Map<String, String>? _mediaExtras(ShortVideoSource? source) {
+    Map<String, String>? extras;
+    try {
+      extras = Map<String, String>.from(Pref.initBuffer(_baseRate));
+    } catch (_) {
+      extras = null;
+    }
+    try {
+      return audioFilterExtras(source?.volume, map: extras);
+    } catch (_) {
+      return extras;
+    }
+  }
+
+  Future<void> _applyPlayerVolume(Player player, double target) {
+    if (player.runtimeType == NativePlayer) {
+      return setVolumeCapped(player, target) ?? Future.value();
+    }
+    return player.setVolume(target * 100);
+  }
+
+  void _onAudioInterruptedPause() {
+    if (!mounted || !_canPlay) return;
+    _audioInterrupted = true;
+    _userPaused = true;
+    unawaited(_syncPlayback());
+  }
+
+  void _onAudioInterruptedPlay() {
+    if (!mounted || !_audioInterrupted) return;
+    _audioInterrupted = false;
+    if (_userPaused) {
+      _userPaused = false;
+      unawaited(_syncPlayback());
+    }
+  }
+
+  void _reportHistory({bool completed = false, bool force = false}) {
+    final source = _source;
+    if (source == null) return;
+    try {
+      if (!Accounts.heartbeat.isLogin || Pref.historyPause) return;
+    } catch (_) {
+      return;
+    }
+    if (completed) {
+      if (_heartbeatCompleted) return;
+      _heartbeatCompleted = true;
+      _lastHeartbeatAt = DateTime.now();
+      unawaited(
+        VideoHttp.heartBeat(
+          aid: widget.item.aid,
+          bvid: _bvid,
+          cid: source.cid,
+          progress: -1,
+          videoType: VideoType.ugc,
+        ).catchError((Object _) {}),
+      );
+      return;
+    }
+    final sec = _positionNotifier.value.inSeconds;
+    if (sec <= 0) return;
+    final now = DateTime.now();
+    if (!force &&
+        (sec == _lastHeartbeatSec ||
+            now.difference(_lastHeartbeatAt) < const Duration(seconds: 15))) {
+      return;
+    }
+    if (force && sec == _lastHeartbeatSec) return;
+    _heartbeatCompleted = false;
+    _lastHeartbeatSec = sec;
+    _lastHeartbeatAt = now;
+    unawaited(
+      VideoHttp.heartBeat(
+        aid: widget.item.aid,
+        bvid: _bvid,
+        cid: source.cid,
+        progress: sec,
+        videoType: VideoType.ugc,
+      ).catchError((Object _) {}),
+    );
   }
 
   Future<void> _syncPlayback({bool refreshQuality = false}) async {
@@ -941,8 +1086,14 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       final player = _player;
       if (player == null) return;
       final play = _canPlay;
-      if (!play && _speeding) _setState(() => _speeding = false);
-      await player.setVolume(play && !widget.muted ? _volume * 100 : 0);
+      if (!play && (_speeding || _speedLocked || _speedLockArmed)) {
+        _setState(() {
+          _speeding = false;
+          _speedLocked = false;
+          _speedLockArmed = false;
+        });
+      }
+      await _applyPlayerVolume(player, play && !widget.muted ? _volume : 0);
       if (!mounted || revision != _playbackRevision || player != _player) {
         return;
       }
@@ -953,8 +1104,22 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         return;
       }
       if (play) {
+        _audioInterrupted = false;
+        AudioSessionHandler.registerExternalClient(
+          owner: this,
+          isPlaying: () => mounted && _playing && _canPlay,
+          onPause: _onAudioInterruptedPause,
+          onPlay: _onAudioInterruptedPlay,
+        );
+        unawaited(
+          audioSessionHandler?.setActive(true).catchError((Object _) => false),
+        );
         await player.play();
       } else {
+        if (!_audioInterrupted) {
+          AudioSessionHandler.unregisterExternalClient(this);
+        }
+        _reportHistory(force: true);
         await player.pause();
       }
       if (mounted && widget.active && _foreground) _loadMetadataOnce();
@@ -1046,13 +1211,13 @@ class _ShortVideoItemState extends State<ShortVideoItem>
               .catchError((Object _) {}),
         );
       }
-      await player.setVolume(0);
+      await _applyPlayerVolume(player, 0);
       await player
           .open(
             Media(
               source.qualityUrls[_selectedQuality] ?? source.url,
               start: _resumePosition > Duration.zero ? _resumePosition : null,
-              extras: Pref.initBuffer(_baseRate),
+              extras: _mediaExtras(source),
             ),
             play: false,
           )
@@ -1152,6 +1317,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
             if (_healthyProgress >= const Duration(seconds: 5)) {
               _retryAttempts = 0;
             }
+            _reportHistory();
             // Re-arm from the last progress, not from a stale buffering flag.
             _updateRecoveryTimers();
           }
@@ -1169,6 +1335,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         if (!completed) _completionHandled = false;
         if (completed && _canPlay && !_scrubbing && !_completionHandled) {
           _completionHandled = true;
+          _reportHistory(completed: true);
           // Seeking to the end isn't a completion signal for recommendations.
           if (!_qualityBusy &&
               !_commentsOpen &&
@@ -1207,6 +1374,9 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   }
 
   Future<void> _releasePlayer() async {
+    _reportHistory(force: true);
+    AudioSessionHandler.unregisterExternalClient(this);
+    _audioInterrupted = false;
     _cancelRecoveryTimers();
     _pendingPlaybackError = null;
     _healthyProgress = Duration.zero;
@@ -1217,6 +1387,8 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     _player = null;
     _videoController = null;
     _source = null;
+    _lastHeartbeatSec = -1;
+    _heartbeatCompleted = false;
     _positionNotifier.value = Duration.zero;
     _setState(() {
       _playing = false;
@@ -1224,6 +1396,8 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       _loading = false;
       _duration = Duration.zero;
       _speeding = false;
+      _speedLocked = false;
+      _speedLockArmed = false;
       _firstFrameReady = false;
     });
     if (player != null) {
@@ -1285,8 +1459,30 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     final player = _player;
     if (player == null || !widget.active) return;
     if (widget.preferences.haptics) HapticFeedback.selectionClick();
+    _audioInterrupted = false;
     _userPaused = !_userPaused;
     await _syncPlayback();
+  }
+
+  void _triggerDoubleTapLikeEffect() {
+    _doubleTapLikeTimer?.cancel();
+    _setState(() => _showDoubleTapLike = true);
+    _doubleTapLikeTimer = Timer(const Duration(milliseconds: 650), () {
+      if (mounted) _setState(() => _showDoubleTapLike = false);
+    });
+  }
+
+  void _handleDoubleTap() {
+    switch (widget.preferences.doubleTapAction) {
+      case ShortVideoDoubleTapAction.cleanScreen:
+        _toggleCleanScreen();
+      case ShortVideoDoubleTapAction.like:
+        if (widget.preferences.haptics) HapticFeedback.lightImpact();
+        _triggerDoubleTapLikeEffect();
+        if (!_liked) unawaited(_toggleLike());
+      case ShortVideoDoubleTapAction.playPause:
+        unawaited(_togglePlayback());
+    }
   }
 
   void _toggleCleanScreen() {
@@ -1312,18 +1508,56 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     }
   }
 
-  Future<void> _startFastPlayback() async {
+  Future<void> _startFastPlayback(LongPressStartDetails details) async {
     final player = _player;
     if (player == null || !_playing || !_canPlay) return;
+    _longPressStartY = details.globalPosition.dy;
+    _speedLockArmed = false;
+    if (_speedLocked) return;
     if (widget.preferences.haptics) HapticFeedback.mediumImpact();
     _setState(() => _speeding = true);
     await _syncPlayback();
   }
 
-  Future<void> _stopFastPlayback() async {
+  void _updateFastPlayback(LongPressMoveUpdateDetails details) {
+    if (!_speeding || _speedLocked || !_speedLockEnabled) return;
+    final dy = details.globalPosition.dy - _longPressStartY;
+    const threshold = 56.0;
+    const hysteresis = 10.0;
+    if (!_speedLockArmed && dy <= -threshold) {
+      if (widget.preferences.haptics) HapticFeedback.lightImpact();
+      _setState(() => _speedLockArmed = true);
+    } else if (_speedLockArmed && dy >= -(threshold - hysteresis)) {
+      if (widget.preferences.haptics) HapticFeedback.lightImpact();
+      _setState(() => _speedLockArmed = false);
+    }
+  }
+
+  Future<void> _endFastPlayback({bool cancelled = false}) async {
     final player = _player;
-    if (player == null || !_speeding) return;
+    if (player == null) return;
+    if (!cancelled && _speedLockArmed && !_speedLocked && _speedLockEnabled) {
+      if (widget.preferences.haptics) HapticFeedback.mediumImpact();
+      _setState(() {
+        _speedLockArmed = false;
+        _speedLocked = true;
+      });
+      return;
+    }
+    if (_speedLockArmed) _setState(() => _speedLockArmed = false);
+    if (_speedLocked || !_speeding) return;
     _setState(() => _speeding = false);
+    await _syncPlayback();
+  }
+
+  Future<void> _unlockFastPlayback() async {
+    if (!_speeding && !_speedLocked) return;
+    if (widget.preferences.haptics) HapticFeedback.selectionClick();
+    _setState(() {
+      _speeding = false;
+      _speedLocked = false;
+      _speedLockArmed = false;
+    });
     await _syncPlayback();
   }
 
@@ -1386,6 +1620,27 @@ class _ShortVideoItemState extends State<ShortVideoItem>
               value: 'dislike',
               child: Text('不感兴趣', style: TextStyle(color: Colors.white)),
             ),
+          if (widget.controller.isSearchFeed)
+            const PopupMenuItem(
+              value: 'exitSearch',
+              child: Text('返回推荐', style: TextStyle(color: Colors.white)),
+            ),
+          const PopupMenuItem(
+            value: 'watchLater',
+            child: Text('稍后再看', style: TextStyle(color: Colors.white)),
+          ),
+          const PopupMenuItem(
+            value: 'sendDanmaku',
+            child: Text('发送弹幕', style: TextStyle(color: Colors.white)),
+          ),
+          const PopupMenuItem(
+            value: 'clean',
+            child: Text('清屏播放', style: TextStyle(color: Colors.white)),
+          ),
+          const PopupMenuItem(
+            value: 'copyLink',
+            child: Text('复制链接', style: TextStyle(color: Colors.white)),
+          ),
           PopupMenuItem(
             value: 'refresh',
             child: Text(
@@ -1410,6 +1665,18 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     if (action == 'dislike') {
       widget.controller.dislike(widget.item);
       widget.onNext();
+    } else if (action == 'exitSearch') {
+      unawaited(widget.controller.exitSearch());
+    } else if (action == 'watchLater') {
+      if (_ensureLogin()) {
+        unawaited(UserHttp.toViewLater(bvid: _bvid));
+      }
+    } else if (action == 'sendDanmaku') {
+      unawaited(_openDanmakuInput());
+    } else if (action == 'clean') {
+      _toggleCleanScreen();
+    } else if (action == 'copyLink') {
+      Utils.copyText('https://www.bilibili.com/video/$_bvid');
     } else if (action == 'refresh') {
       widget.onRefresh();
     }
@@ -1475,7 +1742,9 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     if (!widget.active || !_foreground) return;
     if (_appVolume) {
       _dragVolume = level;
-      await _player?.setVolume(widget.muted ? 0 : level * 100);
+      if (_player case final player?) {
+        await _applyPlayerVolume(player, widget.muted ? 0 : level);
+      }
     } else {
       await FlutterVolumeController.updateShowSystemUI(false);
       await FlutterVolumeController.setVolume(level);
@@ -1484,10 +1753,14 @@ class _ShortVideoItemState extends State<ShortVideoItem>
 
   Widget _playbackGestures() => LayoutBuilder(
     builder: (context, size) {
-      final clean =
-          _cleanScreen && widget.active && _foreground && !_routeCovered;
+      final interactive =
+          widget.active &&
+          _foreground &&
+          !_routeCovered &&
+          !_commentsOpen &&
+          _panel == _ShortVideoPanel.none;
       final canSeek =
-          clean &&
+          interactive &&
           _player != null &&
           !_loading &&
           !_qualityBusy &&
@@ -1498,10 +1771,11 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _togglePlayback,
-        onDoubleTap: _toggleCleanScreen,
-        onLongPressStart: (_) => _startFastPlayback(),
-        onLongPressEnd: (_) => _stopFastPlayback(),
-        onLongPressCancel: _stopFastPlayback,
+        onDoubleTap: _handleDoubleTap,
+        onLongPressStart: _startFastPlayback,
+        onLongPressMoveUpdate: _updateFastPlayback,
+        onLongPressEnd: (_) => _endFastPlayback(),
+        onLongPressCancel: () => _endFastPlayback(cancelled: true),
         onHorizontalDragStart: canSeek ? (_) => _startGestureSeek() : null,
         onHorizontalDragUpdate: canSeek
             ? (event) => _updateGestureSeek(event.primaryDelta!, size.maxWidth)
@@ -1513,7 +1787,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         child: Listener(
           behavior: HitTestBehavior.translucent,
           onPointerCancel: (_) => _endGestureSeek(commit: false),
-          child: clean && Pref.enableSlideVolumeBrightness
+          child: interactive && Pref.enableSlideVolumeBrightness
               ? Row(
                   children: [
                     if (PlatformUtils.isMobile)
@@ -1566,11 +1840,16 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   );
 
   Future<void> _loadMetadata() async {
-    final introResult = await VideoHttp.videoIntro(bvid: _bvid);
+    final introFuture = VideoHttp.videoIntro(bvid: _bvid);
+    final relationFuture = Accounts.main.isLogin
+        ? VideoHttp.videoRelation(bvid: _bvid)
+        : null;
+    final introResult = await introFuture;
     if (!mounted) return;
     if (introResult case Success(:final response)) {
       final stat = response.stat;
       _setState(() {
+        _detail = response;
         _authorMid = response.owner?.mid ?? _authorMid;
         _authorName = response.owner?.name ?? _authorName;
         _authorFace = response.owner?.face ?? _authorFace;
@@ -1582,8 +1861,8 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         _shareCount = stat?.share ?? _shareCount;
       });
     }
-    if (!Accounts.main.isLogin) return;
-    final relationResult = await VideoHttp.videoRelation(bvid: _bvid);
+    if (relationFuture == null) return;
+    final relationResult = await relationFuture;
     if (!mounted) return;
     if (relationResult case Success(:final response)) {
       _setState(() {
@@ -1624,6 +1903,57 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         _liked = previous;
         _likeCount = (_likeCount + (previous ? 1 : -1)).clamp(0, 1 << 31);
       });
+      SmartDialog.showToast(result.toString());
+    }
+  }
+
+  Future<void> _triggerTriple() async {
+    if (_tripleBusy || _likeBusy || _coinBusy || _favoriteBusy) return;
+    if (!_ensureLogin()) return;
+    if (widget.preferences.haptics) HapticFeedback.heavyImpact();
+    _setState(() => _tripleBusy = true);
+    final result = await VideoHttp.ugcTriple(bvid: _bvid);
+    if (!mounted) return;
+    if (result case Success(:final response)) {
+      final likedNow = response.like == true;
+      final coinedNow = response.coin == true;
+      final favedNow = response.fav == true;
+      final addedCoins = (response.multiply ?? (coinedNow ? 2 : 0)).clamp(0, 2);
+      _setState(() {
+        _tripleBusy = false;
+        if (likedNow && !_liked) {
+          _liked = true;
+          _likeCount++;
+        }
+        if (coinedNow) {
+          _isCoined = true;
+          if (addedCoins > 0) {
+            _userCoinCount = (_userCoinCount + addedCoins).clamp(0, 2);
+            _coinCount += addedCoins;
+          }
+        }
+        if (favedNow && !_isFavorited) {
+          _isFavorited = true;
+          _favoriteCount++;
+        }
+      });
+      if (likedNow) _feedback(ShortVideoFeedback.like);
+      if (coinedNow) _feedback(ShortVideoFeedback.coin);
+      if (favedNow) _feedback(ShortVideoFeedback.favorite);
+      final parts = <String>[
+        if (likedNow) '点赞',
+        if (coinedNow) '投币',
+        if (favedNow) '收藏',
+      ];
+      SmartDialog.showToast(
+        parts.length == 3
+            ? '三连成功！'
+            : parts.isEmpty
+            ? '已经三连过了'
+            : '已完成：${parts.join('、')}',
+      );
+    } else {
+      _setState(() => _tripleBusy = false);
       SmartDialog.showToast(result.toString());
     }
   }
@@ -1732,6 +2062,32 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     }
   }
 
+  Future<void> _openDanmakuInput() async {
+    final source = _source;
+    if (source == null || !_ensureLogin()) return;
+    widget.onPanelChanged?.call(true);
+    try {
+      final sent = await showShortVideoDanmakuInput(
+        context: context,
+        cid: source.cid,
+        bvid: _bvid,
+        progressMs: _positionNotifier.value.inMilliseconds,
+      );
+      if (!mounted || sent == null) return;
+      if (!_danmakuEnabled) {
+        _setState(() => _danmakuEnabled = true);
+      }
+      _localDanmaku.value = (
+        text: sent.text,
+        mode: sent.mode,
+        color: sent.color,
+        seq: ++_localDanmakuSeq,
+      );
+    } finally {
+      if (mounted) widget.onPanelChanged?.call(false);
+    }
+  }
+
   Future<void> _openQualityMenu() async {
     final source = _source;
     final player = _player;
@@ -1828,29 +2184,165 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     final player = _player;
     if (source == null || player == null) return;
     final position = _positionNotifier.value;
+    final start = position > Duration.zero ? position : null;
     final previousUrl = source.qualityUrls[_selectedQuality] ?? source.url;
     try {
       await player.open(
         Media(
           source.qualityUrls[selected]!,
-          extras: Pref.initBuffer(_baseRate),
+          start: start,
+          extras: _mediaExtras(source),
         ),
         play: false,
       );
       if (!mounted || player != _player) return;
-      await player.seek(position);
+      if (start != null) _positionNotifier.value = start;
       if (mounted && player == _player) {
         _setState(() => _selectedQuality = selected);
       }
     } catch (_) {
       if (!mounted || player != _player) return;
       await player.open(
-        Media(previousUrl, extras: Pref.initBuffer(_baseRate)),
+        Media(previousUrl, start: start, extras: _mediaExtras(source)),
         play: false,
       );
-      await player.seek(position);
+      if (start != null) _positionNotifier.value = start;
       rethrow;
     }
+  }
+
+  String? get _partSummary {
+    final detail = _detail;
+    if (detail == null) return null;
+    if (detail.hasParts) {
+      final pages = detail.pages!;
+      final currentCid = _source?.cid ?? widget.item.cid;
+      final index = pages.indexWhere((p) => p.cid == currentCid);
+      final partNum = index >= 0 ? index + 1 : 1;
+      final suffix = _currentPartTitle?.trim().isNotEmpty == true
+          ? ' · ${_currentPartTitle!.trim()}'
+          : '';
+      return '选集 P$partNum/${pages.length}$suffix';
+    }
+    if (detail.hasSeason) {
+      final title = detail.ugcSeason?.title?.trim();
+      return title?.isNotEmpty == true ? '合集 · $title' : '查看合集';
+    }
+    return null;
+  }
+
+  Future<void> _openDetailSheet() async {
+    if (!mounted || _routeCovered) return;
+    if (widget.preferences.haptics) HapticFeedback.selectionClick();
+    widget.onPanelChanged?.call(true);
+    ShortVideoDetailAction? action;
+    try {
+      action = await showShortVideoDetailSheet(
+        context: context,
+        title: widget.item.title,
+        bvid: _bvid,
+        currentCid: _source?.cid ?? widget.item.cid,
+        viewCount: _viewCount,
+        likeCount: _likeCount,
+        coinCount: _coinCount,
+        favoriteCount: _favoriteCount,
+        detail: _detail,
+      );
+    } finally {
+      if (mounted) widget.onPanelChanged?.call(false);
+    }
+    if (!mounted || action == null) return;
+    switch (action) {
+      case SelectPartAction(:final part):
+        if (part.cid != null && part.cid != _source?.cid) {
+          await _switchPart(part);
+        }
+      case SelectEpisodeAction(:final episode):
+        _openEpisode(episode);
+      case OpenFullDetailAction():
+        await _openDetail();
+    }
+  }
+
+  Future<void> _switchPart(Part part) async {
+    final cid = part.cid;
+    final player = _player;
+    if (cid == null || player == null || _qualityBusy) return;
+    _reportHistory(force: true);
+    _setState(() => _qualityBusy = true);
+    try {
+      final nextSource = await widget.controller
+          .sourceForPart(widget.item, cid)
+          .timeout(const Duration(seconds: 20));
+      if (!mounted || player != _player) return;
+      final preferred = _preferredQuality ?? await PlaybackQuality.preferred;
+      if (!mounted || player != _player) return;
+      final targetQuality = nextSource.qualityFor(preferred);
+      await player
+          .open(
+            Media(
+              nextSource.qualityUrls[targetQuality] ?? nextSource.url,
+              extras: _mediaExtras(nextSource),
+            ),
+            play: false,
+          )
+          .timeout(const Duration(seconds: 20));
+      if (!mounted || player != _player) return;
+      _lastHeartbeatSec = -1;
+      _heartbeatCompleted = false;
+      _positionNotifier.value = Duration.zero;
+      _setState(() {
+        _source = nextSource;
+        _selectedQuality = targetQuality;
+        _currentPartTitle = part.part;
+        if ((part.duration ?? 0) > 0) {
+          _duration = Duration(seconds: part.duration!);
+        }
+      });
+      final label = 'P${part.page ?? ''} ${part.part ?? ''}'.trim();
+      SmartDialog.showToast('已切换至 $label');
+    } catch (_) {
+      if (mounted) SmartDialog.showToast('分P切换失败，请重试');
+    } finally {
+      if (mounted) {
+        _setState(() => _qualityBusy = false);
+        await _syncPlayback();
+      }
+    }
+  }
+
+  void _openEpisode(EpisodeItem episode) {
+    final aid = episode.aid;
+    if (aid == null) return;
+    final bvid = episode.bvid ?? IdUtils.av2bv(aid);
+    final cid = episode.cid ?? episode.page?.cid ?? 0;
+    final dim = episode.page?.dimension ?? episode.arc?.dimension;
+    final w = dim?.width ?? 0;
+    final h = dim?.height ?? 0;
+    widget.controller.startFrom(
+      ShortVideoLaunch(
+        item: RcmdVideoItemModel.fromJson({
+          'id': aid,
+          'bvid': bvid,
+          'cid': cid,
+          'goto': 'av',
+          'title': episode.title ?? episode.arc?.title ?? '',
+          'pic': episode.cover ?? episode.arc?.pic,
+          'duration': episode.arc?.duration ?? episode.page?.duration ?? 0,
+          'owner': {
+            'mid': episode.arc?.author?.mid ?? _authorMid,
+            'name': episode.arc?.author?.name ?? _authorName,
+            'face': _authorFace,
+          },
+          'stat': {
+            'view': episode.arc?.stat?.view,
+            'danmaku': episode.arc?.stat?.danmaku,
+          },
+          if (w > 0 && h > 0)
+            'uri': 'bilibili://video/$aid?player_width=$w&player_height=$h',
+        }),
+      ),
+    );
   }
 
   Future<void> _openDetail({bool fullscreen = false}) async {
@@ -1894,6 +2386,8 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       useSafeArea: true,
       builder: (_) => ShortVideoSearchSheet(
         initialQuery: widget.controller.searchQuery ?? '',
+        inSearchFeed: widget.controller.isSearchFeed,
+        onExitSearch: () => unawaited(widget.controller.exitSearch()),
       ),
     );
     if (mounted && launch != null) widget.controller.startFrom(launch);
@@ -1936,53 +2430,32 @@ class _ShortVideoItemState extends State<ShortVideoItem>
 
   Future<void> _openFavorite() async {
     if (_favoriteBusy || !_ensureLogin()) return;
+    if (widget.preferences.haptics) HapticFeedback.selectionClick();
     final aid = widget.item.aid ?? IdUtils.bv2av(_bvid);
-    final previous = _isFavorited;
-    _setState(() {
-      _favoriteBusy = true;
-      _isFavorited = !previous;
-      _favoriteCount = (_favoriteCount + (previous ? -1 : 1)).clamp(0, 1 << 31);
-    });
-
-    LoadingState<void> result;
-    if (previous) {
-      result = await FavHttp.unfavAll(rid: aid, type: 2);
-    } else {
-      final folders = await FavHttp.videoInFolder(
-        mid: Accounts.main.mid,
-        rid: aid,
-        type: 2,
+    _setState(() => _favoriteBusy = true);
+    widget.onPanelChanged?.call(true);
+    try {
+      final previous = _isFavorited;
+      final result = await showShortVideoFavSheet(
+        context: context,
+        aid: aid,
       );
-      if (folders case Success(:final response)
-          when response.list?.isNotEmpty == true) {
-        result = await FavHttp.favVideo(
-          resources: '$aid:2',
-          addIds: response.list!.first.id.toString(),
-        );
-      } else {
-        final message = switch (folders) {
-          Error(:final errMsg) => errMsg,
-          _ => null,
-        };
-        result = Error(message ?? '没有可用的收藏夹');
+      if (!mounted || result == null) return;
+      if (result != previous) {
+        _setState(() {
+          _isFavorited = result;
+          _favoriteCount = (_favoriteCount + (result ? 1 : -1)).clamp(
+            0,
+            1 << 31,
+          );
+        });
+        _feedback(ShortVideoFeedback.favorite, enabled: result);
       }
-    }
-
-    if (!mounted) return;
-    if (result.isSuccess) {
-      _feedback(ShortVideoFeedback.favorite, enabled: !previous);
-      _setState(() => _favoriteBusy = false);
-      SmartDialog.showToast(previous ? '已取消收藏' : '已收藏至默认收藏夹');
-    } else {
-      _setState(() {
-        _favoriteBusy = false;
-        _isFavorited = previous;
-        _favoriteCount = (_favoriteCount + (previous ? 1 : -1)).clamp(
-          0,
-          1 << 31,
-        );
-      });
-      result.toast();
+    } finally {
+      if (mounted) {
+        _setState(() => _favoriteBusy = false);
+        widget.onPanelChanged?.call(false);
+      }
     }
   }
 
@@ -2015,6 +2488,18 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         transitionAnimationController: _commentAnimation,
         onSheetExtentChanged: (extent) {
           if (mounted && _commentsOpen) _commentExtent.value = extent;
+        },
+        onOpenUser: (mid) => _openRoute(() => Get.toNamed('/member?mid=$mid')),
+        onSeekTo: (position) async {
+          final player = _player;
+          if (player == null || _duration <= Duration.zero) return;
+          final target = position > _duration ? _duration : position;
+          await player.seek(target);
+          if (mounted) {
+            SmartDialog.showToast(
+              '已跳转到 ${DurationUtils.formatDuration(target.inSeconds)}',
+            );
+          }
         },
         loadReplies: widget.loadReplies,
         onCountChanged: (count) {
@@ -2141,6 +2626,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                         opacity: widget.preferences.danmakuOpacity,
                         area: widget.preferences.danmakuArea,
                         position: _positionNotifier,
+                        localDanmaku: _localDanmaku,
                         playing:
                             _canPlay &&
                             _playing &&
@@ -2301,22 +2787,40 @@ class _ShortVideoItemState extends State<ShortVideoItem>
               ),
             ),
           Positioned.fill(child: _playbackGestures()),
-          if (_cleanScreen)
-            IgnorePointer(
-              child: Center(
-                child: ValueListenableBuilder(
-                  valueListenable: _seekPreview,
-                  builder: (context, position, _) => position == null
-                      ? const SizedBox.shrink()
-                      : _FeedStatusChip(
-                          icon: Icons.compare_arrows_rounded,
-                          label:
-                              '${DurationUtils.formatDuration(position.inSeconds)} / '
-                              '${DurationUtils.formatDuration(_duration.inSeconds)}',
-                        ),
+          IgnorePointer(
+            child: Center(
+              child: AnimatedScale(
+                scale: _showDoubleTapLike ? 1.0 : 0.4,
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutBack,
+                child: AnimatedOpacity(
+                  opacity: _showDoubleTapLike ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 180),
+                  child: const Icon(
+                    Icons.favorite_rounded,
+                    color: Color(0xFFFF6699),
+                    size: 84,
+                    shadows: [Shadow(blurRadius: 16, color: Colors.black54)],
+                  ),
                 ),
               ),
             ),
+          ),
+          IgnorePointer(
+            child: Center(
+              child: ValueListenableBuilder(
+                valueListenable: _seekPreview,
+                builder: (context, position, _) => position == null
+                    ? const SizedBox.shrink()
+                    : _FeedStatusChip(
+                        icon: Icons.compare_arrows_rounded,
+                        label:
+                            '${DurationUtils.formatDuration(position.inSeconds)} / '
+                            '${DurationUtils.formatDuration(_duration.inSeconds)}',
+                      ),
+              ),
+            ),
+          ),
           if (_cleanScreen && !_commentsOpen && widget.current)
             Positioned(
               top: topPadding + 8,
@@ -2340,6 +2844,9 @@ class _ShortVideoItemState extends State<ShortVideoItem>
               child: _PortraitTopBar(
                 creatorFeed: widget.controller.isCreatorFeed,
                 searchQuery: widget.controller.searchQuery,
+                onExitSearch: widget.controller.isSearchFeed
+                    ? () => unawaited(widget.controller.exitSearch())
+                    : null,
                 viewCount: _viewCount,
                 onBack: Get.back,
                 onSettings:
@@ -2362,8 +2869,17 @@ class _ShortVideoItemState extends State<ShortVideoItem>
               right: 0,
               child: Center(
                 child: _FeedStatusChip(
-                  icon: Icons.fast_forward_rounded,
-                  label: '松开恢复 · ${FixedPlaybackSpeed.label(_longPressRate)}',
+                  icon: _speedLocked
+                      ? Icons.lock_rounded
+                      : Icons.fast_forward_rounded,
+                  label: _speedLocked
+                      ? '已锁定 ${FixedPlaybackSpeed.label(_longPressRate)} · 点此恢复'
+                      : _speedLockArmed
+                      ? '松手锁定 · ${FixedPlaybackSpeed.label(_longPressRate)}'
+                      : _speedLockEnabled
+                      ? '松开恢复 · 上滑锁定 · ${FixedPlaybackSpeed.label(_longPressRate)}'
+                      : '松开恢复 · ${FixedPlaybackSpeed.label(_longPressRate)}',
+                  onTap: _speedLocked ? _unlockFastPlayback : null,
                 ),
               ),
             ),
@@ -2416,11 +2932,14 @@ class _ShortVideoItemState extends State<ShortVideoItem>
               bottom: compact ? 78 : 84,
               child: _VideoDescription(
                 item: widget.item,
+                authorMid: _authorMid,
                 authorName: _authorName,
                 authorFace: _authorFace,
+                partSummary: _partSummary,
                 isFollowing: _isFollowing,
                 followBusy: _followBusy,
                 onAuthorTap: _openAuthor,
+                onTitleTap: _openDetailSheet,
                 onFollow: _toggleFollow,
               ),
             ),
@@ -2438,8 +2957,10 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                     color: _liked ? const Color(0xFFFF6699) : Colors.white,
                     active: _liked,
                     compact: compact,
+                    busy: _likeBusy || _tripleBusy,
                     label: NumUtils.numFormat(_likeCount),
                     onPressed: _toggleLike,
+                    onLongPress: _triggerTriple,
                   ),
                   SizedBox(height: compact ? 7 : 11),
                   _ActionButton(
@@ -2459,7 +2980,9 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                     semanticLabel: '评论',
                     icon: Icons.chat_bubble_rounded,
                     compact: compact,
-                    label: NumUtils.numFormat(_replyCount),
+                    label: _replyCount > 0
+                        ? NumUtils.numFormat(_replyCount)
+                        : '评论',
                     onPressed: _openComments,
                   ),
                   SizedBox(height: compact ? 7 : 11),
@@ -2516,6 +3039,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                 onSubtitles: _toggleSubtitles,
                 danmakuEnabled: _danmakuEnabled,
                 onDanmaku: _toggleDanmaku,
+                onSendDanmaku: _openDanmakuInput,
                 quality: _qualityLabel(
                   _selectedQuality ?? _source?.quality ?? 64,
                 ),
@@ -2564,6 +3088,7 @@ class _PortraitTopBar extends StatelessWidget {
   const _PortraitTopBar({
     this.creatorFeed = false,
     this.searchQuery,
+    this.onExitSearch,
     required this.viewCount,
     required this.onBack,
     required this.onSettings,
@@ -2575,6 +3100,7 @@ class _PortraitTopBar extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback onSettings;
   final VoidCallback onSearch;
+  final VoidCallback? onExitSearch;
   final ValueChanged<BuildContext> onMore;
   final bool creatorFeed;
   final String? searchQuery;
@@ -2609,6 +3135,22 @@ class _PortraitTopBar extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (searchQuery != null && onExitSearch != null)
+                  Tooltip(
+                    message: '退出搜索',
+                    child: InkWell(
+                      onTap: onExitSearch,
+                      borderRadius: BorderRadius.circular(12),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        child: Icon(
+                          Icons.close_rounded,
+                          color: Colors.white70,
+                          size: 16,
+                        ),
+                      ),
+                    ),
+                  ),
                 Container(
                   width: 3,
                   height: 3,
@@ -2695,25 +3237,41 @@ class _TopIconButton extends StatelessWidget {
 class _VideoDescription extends StatelessWidget {
   const _VideoDescription({
     required this.item,
+    this.authorMid,
     required this.authorName,
     required this.authorFace,
+    this.partSummary,
     required this.isFollowing,
     required this.followBusy,
     required this.onAuthorTap,
+    required this.onTitleTap,
     required this.onFollow,
   });
 
   final BaseRcmdVideoItemModel item;
+  final int? authorMid;
   final String? authorName;
   final String? authorFace;
+  final String? partSummary;
   final bool isFollowing;
   final bool followBusy;
   final VoidCallback onAuthorTap;
+  final VoidCallback onTitleTap;
   final VoidCallback onFollow;
+
+  String _displayAuthorName(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return '未知UP主';
+    try {
+      return remarkedName(authorMid, trimmed);
+    } catch (_) {
+      return trimmed;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final owner = authorName?.trim();
+    final ownerLabel = _displayAuthorName(authorName);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -2802,7 +3360,7 @@ class _VideoDescription extends StatelessWidget {
               child: GestureDetector(
                 onTap: onAuthorTap,
                 child: Text(
-                  owner?.isNotEmpty == true ? owner! : '未知UP主',
+                  ownerLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -2817,16 +3375,63 @@ class _VideoDescription extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 9),
-        Text(
-          item.title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 15.5,
-            height: 1.36,
-            fontWeight: FontWeight.w600,
-            shadows: [Shadow(blurRadius: 8, color: Colors.black87)],
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTitleTap,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                item.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15.5,
+                  height: 1.36,
+                  fontWeight: FontWeight.w600,
+                  shadows: [Shadow(blurRadius: 8, color: Colors.black87)],
+                ),
+              ),
+              if (partSummary != null) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.42),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Colors.white24),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.playlist_play_rounded,
+                        color: Colors.white,
+                        size: 14,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          partSummary!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
         if (item.rcmdReason?.trim().isNotEmpty == true) ...[
@@ -2861,6 +3466,7 @@ class _ActionButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onPressed,
+    this.onLongPress,
     this.color = Colors.white,
     this.active = false,
     this.compact = false,
@@ -2871,6 +3477,7 @@ class _ActionButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback onPressed;
+  final VoidCallback? onLongPress;
   final Color color;
   final bool active;
   final bool compact;
@@ -2884,6 +3491,7 @@ class _ActionButton extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: busy ? null : onPressed,
+        onLongPress: busy ? null : onLongPress,
         child: SizedBox(
           width: 58,
           child: Column(
@@ -3141,6 +3749,7 @@ class _BottomPlaybackBar extends StatelessWidget {
     required this.onSubtitles,
     required this.danmakuEnabled,
     required this.onDanmaku,
+    this.onSendDanmaku,
     required this.quality,
     required this.onQuality,
     required this.onFullscreen,
@@ -3148,18 +3757,21 @@ class _BottomPlaybackBar extends StatelessWidget {
   final bool muted, danmakuEnabled, subtitlesEnabled;
   final VoidCallback onSubtitles;
   final VoidCallback onToggleMuted, onOpenDetail, onDanmaku, onFullscreen;
-  final VoidCallback? onQuality;
+  final VoidCallback? onQuality, onSendDanmaku;
   final double speed;
   final String quality;
   final ValueChanged<BuildContext> onSpeed;
   @override
   Widget build(BuildContext context) => Row(
     children: <Widget>[
-      IconButton(
-        tooltip: danmakuEnabled ? '关闭弹幕' : '打开弹幕',
-        onPressed: onDanmaku,
-        color: danmakuEnabled ? Colors.lightBlueAccent : Colors.white54,
-        icon: const Icon(Icons.subtitles_outlined),
+      GestureDetector(
+        onLongPress: onSendDanmaku,
+        child: IconButton(
+          tooltip: danmakuEnabled ? '关闭弹幕（长按发弹幕）' : '打开弹幕（长按发弹幕）',
+          onPressed: onDanmaku,
+          color: danmakuEnabled ? Colors.lightBlueAccent : Colors.white54,
+          icon: const Icon(Icons.subtitles_outlined),
+        ),
       ),
       IconButton(
         tooltip: subtitlesEnabled ? '关闭字幕' : '打开字幕',

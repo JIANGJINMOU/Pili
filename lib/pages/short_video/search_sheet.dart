@@ -1,26 +1,75 @@
 import 'package:PiliPlus/models/common/search/video_search_type.dart';
 import 'package:PiliPlus/pages/short_video/launch.dart';
 import 'package:PiliPlus/pages/short_video/search_feed.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:material_ui/material_ui.dart';
 
 class ShortVideoSearchSheet extends StatefulWidget {
   const ShortVideoSearchSheet({
     super.key,
     this.initialQuery = '',
-    this.feedFactory = ShortVideoSearchFeed.new,
+    this.inSearchFeed = false,
+    this.onExitSearch,
+    this.feedFactory,
   });
   final String initialQuery;
-  final ShortVideoSearchFeed Function(String) feedFactory;
+  final bool inSearchFeed;
+  final VoidCallback? onExitSearch;
+  final ShortVideoSearchFeed Function(String)? feedFactory;
   @override
   State<ShortVideoSearchSheet> createState() => _ShortVideoSearchSheetState();
 }
 
 class _ShortVideoSearchSheetState extends State<ShortVideoSearchSheet> {
+  static const _maxHistory = 12;
+
   late final _text = TextEditingController(text: widget.initialQuery);
+  ShortVideoSearchOrder _order = ShortVideoSearchOrder.totalrank;
+  List<String> _history = const [];
   ShortVideoSearchFeed? _feed;
   bool _busy = false;
   bool _continueSearch = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _history = _readHistory();
+  }
+
+  List<String> _readHistory() {
+    try {
+      final stored = GStorage.localCache.get(
+        LocalCacheKey.shortVideoSearchHistory,
+      );
+      if (stored is List) {
+        return stored.whereType<String>().where((s) => s.trim().isNotEmpty).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<void> _recordHistory(String query) async {
+    final next = [
+      query,
+      ..._history.where((item) => item != query),
+    ].take(_maxHistory).toList();
+    if (mounted) setState(() => _history = next);
+    try {
+      await GStorage.localCache.put(
+        LocalCacheKey.shortVideoSearchHistory,
+        next,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _clearHistory() async {
+    if (mounted) setState(() => _history = const []);
+    try {
+      await GStorage.localCache.delete(LocalCacheKey.shortVideoSearchHistory);
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
@@ -42,6 +91,10 @@ class _ShortVideoSearchSheetState extends State<ShortVideoSearchSheet> {
     _resetResults();
   }
 
+  ShortVideoSearchFeed _createFeed(String query) =>
+      widget.feedFactory?.call(query) ??
+      ShortVideoSearchFeed(query, order: _order);
+
   Future<void> _submit() async {
     final query = _text.text.trim();
     if (_busy || query.isEmpty) return;
@@ -51,12 +104,16 @@ class _ShortVideoSearchSheetState extends State<ShortVideoSearchSheet> {
       _error = null;
       _continueSearch = false;
     });
-    final feed = _feed?.query == query ? _feed! : widget.feedFactory(query);
+    final feed = _feed?.query == query && _feed?.order == _order
+        ? _feed!
+        : _createFeed(query);
     _feed = feed;
     try {
       final items = await feed.load();
       if (!mounted) return;
       if (items.isNotEmpty) {
+        await _recordHistory(query);
+        if (!mounted) return;
         Navigator.of(context).pop(
           ShortVideoLaunch(
             item: items.first,
@@ -67,7 +124,7 @@ class _ShortVideoSearchSheetState extends State<ShortVideoSearchSheet> {
       } else {
         setState(() {
           _continueSearch = !feed.ended;
-          _error = feed.ended ? '没有找到标题或标签匹配的视频，试试其他关键词' : '这批结果暂无匹配，可以继续查找';
+          _error = feed.ended ? '没有找到标题、标签或 UP 主匹配的视频，试试其他关键词' : '这批结果暂无匹配，可以继续查找';
         });
       }
     } catch (_) {
@@ -100,6 +157,17 @@ class _ShortVideoSearchSheetState extends State<ShortVideoSearchSheet> {
                     Expanded(
                       child: Text('竖屏搜索', style: theme.textTheme.titleLarge),
                     ),
+                    if (widget.inSearchFeed && widget.onExitSearch != null)
+                      TextButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () {
+                                Navigator.of(context).pop();
+                                widget.onExitSearch!();
+                              },
+                        icon: const Icon(Icons.explore_outlined, size: 18),
+                        label: const Text('返回推荐'),
+                      ),
                     IconButton(
                       tooltip: '关闭搜索',
                       onPressed: () => Navigator.of(context).pop(),
@@ -122,7 +190,7 @@ class _ShortVideoSearchSheetState extends State<ShortVideoSearchSheet> {
                         maxLength: 100,
                         textInputAction: TextInputAction.search,
                         decoration: InputDecoration(
-                          labelText: '视频标题或标签',
+                          labelText: '标题、标签或 UP 主',
                           hintText: '搜点感兴趣的内容',
                           counterText: '',
                           prefixIcon: const Icon(Icons.search),
@@ -144,7 +212,27 @@ class _ShortVideoSearchSheetState extends State<ShortVideoSearchSheet> {
                         onChanged: (_) => _resetResults(),
                         onSubmitted: (_) => _submit(),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final order in ShortVideoSearchOrder.values)
+                            FilterChip(
+                              label: Text(order.label),
+                              selected: _order == order,
+                              showCheckmark: false,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: _busy
+                                  ? null
+                                  : (_) {
+                                      setState(() => _order = order);
+                                      _resetResults();
+                                    },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
                       Text(
                         '从首个结果开始播放，上下滑动继续看相关视频',
                         style: theme.textTheme.bodySmall,
@@ -160,7 +248,38 @@ class _ShortVideoSearchSheetState extends State<ShortVideoSearchSheet> {
                             ),
                           ),
                         ),
-                      const SizedBox(height: 24),
+                      if (_history.isNotEmpty) ...[
+                        const SizedBox(height: 18),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '最近搜索',
+                                style: theme.textTheme.titleMedium,
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _busy ? null : _clearHistory,
+                              child: const Text('清空'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final item in _history)
+                              ActionChip(
+                                label: Text(item),
+                                onPressed: _busy
+                                    ? null
+                                    : () => _selectQuery(item),
+                              ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 20),
                       Text('分区快捷词', style: theme.textTheme.titleMedium),
                       const SizedBox(height: 4),
                       Text('点选填入关键词，也可以自由编辑', style: theme.textTheme.bodySmall),

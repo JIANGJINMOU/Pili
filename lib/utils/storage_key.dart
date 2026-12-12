@@ -35,6 +35,7 @@ abstract final class SettingBoxKey {
       shortVideoFill = 'shortVideoFill',
       shortVideoHaptics = 'shortVideoHaptics',
       shortVideoSwipeStyle = 'shortVideoSwipeStyle',
+      shortVideoDoubleTapAction = 'shortVideoDoubleTapAction',
       shortVideoFixedSpeedEnabled = 'shortVideoFixedSpeedEnabled',
       shortVideoFixedSpeed = 'shortVideoFixedSpeed';
   static const String fullscreenLayout = 'fullscreenLayout';
@@ -419,7 +420,8 @@ abstract final class LocalCacheKey {
       remarkMids = 'remarkMids',
       cdnNodeList = 'cdnNodeList',
       cdnNodeListTime = 'cdnNodeListTime',
-      cdnNodeRegion = 'cdnNodeRegion';
+      cdnNodeRegion = 'cdnNodeRegion',
+      shortVideoSearchHistory = 'shortVideoSearchHistory';
 }
 
 abstract final class VideoBoxKey {

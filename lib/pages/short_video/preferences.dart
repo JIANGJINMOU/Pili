@@ -15,6 +15,16 @@ enum ShortVideoSwipeStyle with EnumWithLabel {
   final String label;
 }
 
+enum ShortVideoDoubleTapAction with EnumWithLabel {
+  cleanScreen('切换清屏'),
+  like('点赞视频'),
+  playPause('播放 / 暂停');
+
+  const ShortVideoDoubleTapAction(this.label);
+  @override
+  final String label;
+}
+
 /// One snapshot per settings change, not a storage read for every animation frame.
 class ShortVideoPreferences {
   const ShortVideoPreferences({
@@ -40,6 +50,7 @@ class ShortVideoPreferences {
     this.subtitles = const ShortVideoSubtitlePreferences(),
     this.haptics = true,
     this.swipeStyle = ShortVideoSwipeStyle.smooth,
+    this.doubleTapAction = ShortVideoDoubleTapAction.cleanScreen,
     this.fixedSpeed = const FixedPlaybackSpeed(),
   });
 
@@ -58,6 +69,7 @@ class ShortVideoPreferences {
     }
 
     final style = values[SettingBoxKey.shortVideoSwipeStyle];
+    final doubleTap = values[SettingBoxKey.shortVideoDoubleTapAction];
     return ShortVideoPreferences(
       aspect:
           ShortVideoAspect.values
@@ -100,6 +112,10 @@ class ShortVideoPreferences {
         (value) => value.name == style,
         orElse: () => ShortVideoSwipeStyle.smooth,
       ),
+      doubleTapAction: ShortVideoDoubleTapAction.values.firstWhere(
+        (value) => value.name == doubleTap,
+        orElse: () => ShortVideoDoubleTapAction.cleanScreen,
+      ),
     );
   }
 
@@ -124,6 +140,7 @@ class ShortVideoPreferences {
   final ShortVideoSubtitlePreferences subtitles;
   final bool haptics;
   final ShortVideoSwipeStyle swipeStyle;
+  final ShortVideoDoubleTapAction doubleTapAction;
   final FixedPlaybackSpeed fixedSpeed;
   double get playbackRate => fixedSpeed.effectiveRate();
 }

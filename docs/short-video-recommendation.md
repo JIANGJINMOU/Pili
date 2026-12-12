@@ -32,11 +32,14 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `lib/pages/short_video/view.dart` | 竖屏页面、播放器生命周期、交互与观看结算 |
+| `lib/pages/short_video/view.dart` | 竖屏页面、播放器生命周期、单手手势、音频焦点、历史心跳与交互 |
 | `lib/pages/short_video/pager.dart` | 滑动模式、停靠和面板锁定 |
-| `lib/pages/short_video/comment_sheet.dart` | 自适应评论、楼中楼过渡、发送与点赞 |
+| `lib/pages/short_video/comment_sheet.dart` | gRPC 自适应评论、过滤规则、表情/配图/时间戳跳转与楼中楼过渡 |
+| `lib/pages/short_video/fav_sheet.dart` | 多收藏夹勾选与增删提交面板 |
+| `lib/pages/short_video/detail_sheet.dart` | 视频简介、多P 分集与合集内切集面板 |
+| `lib/pages/short_video/danmaku.dart` / `danmaku_input.dart` | 竖屏分段弹幕、全局屏蔽、预取重试与即时发送上屏 |
 | `lib/pages/short_video/subtitles.dart` | 当前视频字幕按需加载、时轴查找与失败隔离 |
-| `lib/pages/short_video/controller.dart` | 元数据队列、请求版本、播放地址缓存 |
+| `lib/pages/short_video/controller.dart` | 元数据队列、全局推荐过滤、CDN/编码/音质解析与多P地址解析 |
 | `lib/utils/playback_quality.dart` | 普通/竖屏共用的全屏画质偏好与持久化 |
 | `lib/pages/short_video/recommendation/` | 候选特征、排序、兴趣画像、存储、观看计时 |
 | `lib/pages/short_video/player_pool.dart` / `preload_scheduler.dart` | 播放器容量与延迟预加载 |
@@ -88,7 +91,7 @@
 
 ## 验证边界
 
-五组回归测试分别位于 `test/short_video_recommendation_test.dart`、`test/short_video_settings_test.dart`、`test/playback_lifecycle_speed_test.dart`、`test/short_video_comment_sheet_test.dart`、`test/short_video_search_test.dart`，执行命令见构建指南。
+六组回归测试分别位于 `test/short_video_recommendation_test.dart`、`test/short_video_settings_test.dart`、`test/playback_lifecycle_speed_test.dart`、`test/short_video_comment_sheet_test.dart`、`test/short_video_search_test.dart`、`test/short_video_enhancements_test.dart`，执行命令见构建指南。
 
 覆盖当前视频/分P与进度传递、现有队列替换及旧请求失效、透明评论遮罩、状态栏配置持久化/平台调用恢复、评论开关/拖动/键盘联动缩放、清屏退出和默认设置持久化、首屏单一返回按钮、候选去重/过滤、多样性、缓存及画像容量、观看结算、清除写入顺序、旧会话版本校验、400ms 取消、播放器销毁槽位、长列表重定位、连续失败停止、评论回复及点赞回滚、倍速与通知栏生命周期。滑动测试检查三种模式的实际轨迹，并在高速页边释放后逐帧检查柔和/利落模式是否越过目标页。
 
@@ -130,3 +133,10 @@
 - 竖屏复用普通播放器的 `VideoQuality.hdrVivid` 请求档位及 `fnval/fourk` 参数，登录后不再强制 `try_look`；匿名状态遵循 `Pref.p1080`。
 - 接口声明但首批 DASH 缺失的画质最多补取一次，与普通播放器保持一致；失败时保留已有播放地址。此版本初始以 720P 为目标，2.1.6.19 起改为跟随普通播放器；列表列出全部实际返回的可播放画质，不限制到 1080P。
 - 清晰度测试覆盖完整请求、匿名试看设置、4K/1080P60/高码率地址、缺失档位补取及失败降级；账号权限与实际解码仍需真机验证。
+
+## 竖屏全面优化（Unreleased）
+
+- **评论与基础修复**：初始评论按钮不再复用弹幕数，未加载前显示「评论」；评论区切换 gRPC 主列表与楼中楼接口，复用全局评论屏蔽规则（关键词/用户名/等级/黑名单/白名单豁免），支持备注替换昵称、行内表情、配图网格与时间戳点击跳转，点击头像经 `_openRoute` 暂停播放并在返回后恢复。
+- **底层播放能力**：片源解析接入 CDN 优选、编码偏好（Wi-Fi/蜂窝）、音质偏好与音量均衡参数；播放器创建复用硬解、音视频同步和 Android 音频输出；接入音量均衡滤镜、限幅增强、系统音频焦点（耳机拔出/来电打断自动暂停恢复）和 B 站播放历史心跳上报；切换画质通过 `Media.start` 直达目标进度，元数据详情与点赞/投币/收藏关系并行请求。
+- **手势与高频互动**：非清屏常规态同样支持横滑快进与左右边缘调亮度/音量（中间 1/3 保持翻页）；「竖屏设置 → 手势操作」新增双击画面行为（切换清屏 / 点赞 / 播放暂停）；长按倍速遵循自定义长按倍速与动态倍速设置并支持上滑锁定；新增点赞长按一键三连、多收藏夹勾选弹窗、顶部更多菜单（稍后再看 / 发送弹幕 / 清屏 / 复制链接 / 返回推荐）与点击标题展开简介/多P/合集选集切换。
+- **搜索、弹幕与推荐**：竖屏搜索新增 UP 主名匹配、多词宽松回退、排序方式切换（综合/最多播放/最新发布）、最近搜索记录持久化与一键返回推荐；弹幕接入全局屏蔽规则与等级、段末 30 秒提前预取下一段、失败 15 秒冷却重试（最多 3 次）以及发弹幕后本地立即上屏；推荐流接入全局推荐过滤与黑名单（白名单豁免），开启方向筛选时最多连续补取 8 批（连续 3 批无新增自动停止）。

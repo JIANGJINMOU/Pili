@@ -258,10 +258,12 @@ void main() {
               Response(
                 requestOptions: options,
                 statusCode: 200,
-                data: {
-                  'code': -400,
-                  'message': 'Metadata not needed by this fixture',
-                },
+                data: options.responseType == ResponseType.bytes
+                    ? Uint8List(0)
+                    : {
+                        'code': -400,
+                        'message': 'Metadata not needed by this fixture',
+                      },
               ),
             );
           },
@@ -2419,13 +2421,13 @@ void main() {
       final player = players.single;
       final gesture = await tester.startGesture(const Offset(160, 280));
       await tester.pump(const Duration(milliseconds: 650));
-      expect(player.rate, 2);
+      expect(player.rate, 3);
       await gesture.up();
       await tester.pumpAndSettle();
       expect(player.rate, 1.25);
       final interrupted = await tester.startGesture(const Offset(160, 280));
       await tester.pump(const Duration(milliseconds: 650));
-      expect(player.rate, 2);
+      expect(player.rate, 3);
       await lifecycle(tester, AppLifecycleState.inactive);
       expect(player.rate, 1.25);
       await interrupted.up();
