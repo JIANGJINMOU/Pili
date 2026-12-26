@@ -67,7 +67,6 @@ import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/services/pip_overlay_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
-import 'package:PiliPlus/utils/playback_quality.dart';
 import 'package:PiliPlus/utils/danmaku_density_trend.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/extension/nested_scroll_ext.dart';
@@ -102,7 +101,6 @@ class VideoDetailController extends GetxController
     with GetTickerProviderStateMixin, BlockMixin {
   /// 路由传参
   late final Map args;
-  bool get shortVideoFullscreen => args['shortVideoFullscreen'] == true;
   late String bvid;
   late int aid;
   late final RxInt cid;
@@ -453,12 +451,6 @@ class VideoDetailController extends GetxController
         }
       }
     }
-    // subtitle
-    final subtitles = entry.subtitles;
-    if (subtitles != null && subtitles.isNotEmpty) {
-      this.subtitles.assignAll(subtitles);
-      vttSubtitlesIndex.value = 0;
-    }
     // volume
     volume = entry.volume;
     firstVideo = VideoItem(
@@ -497,10 +489,11 @@ class VideoDetailController extends GetxController
       final halfScreenQa = Pref.defaultVideoQaHalfScreen;
       if (halfScreenQa == null) return;
       final isWiFi = await ConnectivityUtils.isWiFi;
-      final fsQa = PlaybackQuality.forNetwork(isWiFi);
+      final fsQa = isWiFi ? Pref.defaultVideoQa : Pref.defaultVideoQaCellular;
       final curHighestVideoQa = data.dash!.video!.first.quality.code;
       int targetQa = curHighestVideoQa;
-      if (data.acceptQuality?.isNotEmpty == true && fsQa <= curHighestVideoQa) {
+      if (data.acceptQuality?.isNotEmpty == true &&
+          fsQa <= curHighestVideoQa) {
         targetQa = data.acceptQuality!.findClosestTarget(
           (e) => e <= fsQa,
           (a, b) => a > b ? a : b,
@@ -526,15 +519,43 @@ class VideoDetailController extends GetxController
     if (plPlayerController.tempPlayerConf) {
       return;
     }
-    if (PlatformUtils.isMobile &&
-        !plPlayerController.isFullScreen.value &&
+    final String key;
+    if (!PlatformUtils.isMobile) {
+      key = SettingBoxKey.defaultVideoQa;
+    } else if (!plPlayerController.isFullScreen.value &&
         Pref.defaultVideoQaHalfScreen != null) {
-      await GStorage.setting.put(
-        SettingBoxKey.defaultVideoQaHalfScreen,
-        quality,
-      );
+      key = SettingBoxKey.defaultVideoQaHalfScreen;
     } else {
-      await PlaybackQuality.save(quality);
+      key = await ConnectivityUtils.isWiFi
+          ? SettingBoxKey.defaultVideoQa
+          : SettingBoxKey.defaultVideoQaCellular;
+    }
+    GStorage.setting.put(key, quality);
+  }
+
+  late final PlayerInitCallback _needsPlayerInitCallback =
+      _handleNeedsPlayerInit;
+
+  Future<void> _handleNeedsPlayerInit() async {
+    if (!_ownsPlayback) return;
+    if (plPlayerController.isCurrentVideoSource(bvid: bvid, cid: cid.value)) {
+      playedTime = plPlayerController.videoPlayerController?.state.position;
+    }
+    await playerInit();
+  }
+
+  /// 绑定或恢复播放器单例的重初始化兜底回调（供自动只听第三层恢复使用）。
+  /// PlPlayerController 为全局单例，需在 onInit、从小窗恢复及 didPopNext 时重绑。
+  void bindNeedsPlayerInit() {
+    plPlayerController.onNeedsPlayerInit = _needsPlayerInitCallback;
+  }
+
+  void _unbindNeedsPlayerInitIfOwned() {
+    if (identical(
+      plPlayerController.onNeedsPlayerInit,
+      _needsPlayerInitCallback,
+    )) {
+      plPlayerController.onNeedsPlayerInit = null;
     }
   }
 
@@ -542,16 +563,7 @@ class VideoDetailController extends GetxController
   void onInit() {
     super.onInit();
     args = Get.arguments;
-    if (shortVideoFullscreen) {
-      _autoPlay.value = args['shortVideoAutoplay'] != false;
-    }
-    plPlayerController.onNeedsPlayerInit = () async {
-      if (!_ownsPlayback) return;
-      if (plPlayerController.isCurrentVideoSource(bvid: bvid, cid: cid.value)) {
-        playedTime = plPlayerController.videoPlayerController?.state.position;
-      }
-      await playerInit();
-    };
+    bindNeedsPlayerInit();
 
     // 开启新视频时，如果存在前代播放器的应用内小窗，则按播放上下文决定是否重置旧状态
     // 避免不同视频/分P之间 SponsorBlock 片段状态污染，同时保留同上下文无缝恢复能力
@@ -874,7 +886,7 @@ class VideoDetailController extends GetxController
               padding: const .symmetric(horizontal: 8, vertical: 4),
               fontSize: 14,
               text: item is SegmentModel
-                  ? '跳过: ${item.segmentType.shortTitle}'
+                  ? '跳过: ${item.shortTitle}'
                   : '上次看到第${(item as int) + 1}P，点击跳转',
               onTap: (_) {
                 if (item is int) {
@@ -1011,9 +1023,7 @@ class VideoDetailController extends GetxController
   }
 
   Future<void>? initPlayerIfNeeded(bool autoFullScreenFlag) {
-    if (isClosed) return null;
-    if (shortVideoFullscreen ||
-        _autoPlay.value ||
+    if (_autoPlay.value ||
         (plPlayerController.preInitPlayer && !plPlayerController.processing) &&
             (isFileSource
                 ? true
@@ -1077,7 +1087,6 @@ class VideoDetailController extends GetxController
       pgcType: isUgc ? null : pgcType,
       videoType: videoType,
       onInit: () {
-        if (isClosed) return;
         videoState.value = true;
         setSubtitle(vttSubtitlesIndex.value);
       },
@@ -1093,9 +1102,7 @@ class VideoDetailController extends GetxController
     // 触发不必要的异步操作和 UI 更新
     if (!_ownsPlayback || revision != _sourceRevision) {
       if (kDebugMode) {
-        debugPrint(
-          '[VideoDetail] playerInit: controller is closed, skipping resource loading',
-        );
+        debugPrint('[VideoDetail] playerInit: controller is closed, skipping resource loading');
       }
       return;
     }
@@ -1188,17 +1195,17 @@ class VideoDetailController extends GetxController
     isQuerying = true;
     final revision = _sourceRevision;
     try {
-      if (_lastQueryBvid != bvid || _lastQueryCid != cid.value) {
-        // 跨视频/分P时重置画质缓存，确保根据半屏/全屏设置重新选择默认画质。
-        // resetTempSettings 在 setDataSource 中执行（HTTP 请求之后），
-        // 此处提前重置使得 cacheVideoQa == null 分支能正确初始化。
-        if (PlatformUtils.isMobile || Platform.isLinux) {
-          plPlayerController.cacheVideoQa = null;
-        }
-        _lastQueryBvid = bvid;
-        _lastQueryCid = cid.value;
+    if (_lastQueryBvid != bvid || _lastQueryCid != cid.value) {
+      // 跨视频/分P时重置画质缓存，确保根据半屏/全屏设置重新选择默认画质。
+      // resetTempSettings 在 setDataSource 中执行（HTTP 请求之后），
+      // 此处提前重置使得 cacheVideoQa == null 分支能正确初始化。
+      if (PlatformUtils.isMobile || Platform.isLinux) {
+        plPlayerController.cacheVideoQa = null;
       }
-      await _queryVideoUrl(fromReset, autoFullScreenFlag, reinitializePlayer);
+      _lastQueryBvid = bvid;
+      _lastQueryCid = cid.value;
+    }
+    await _queryVideoUrl(fromReset, autoFullScreenFlag, reinitializePlayer);
     } finally {
       if (revision == _sourceRevision) isQuerying = false;
     }
@@ -1222,7 +1229,9 @@ class VideoDetailController extends GetxController
     bool? netIsWiFi;
     if (!_autoPlayNetworkChecked) {
       _autoPlayNetworkChecked = true;
-      if (PlatformUtils.isMobile && _autoPlay.value && Pref.autoPlayWifiOnly) {
+      if (PlatformUtils.isMobile &&
+          _autoPlay.value &&
+          Pref.autoPlayWifiOnly) {
         netIsWiFi = await ConnectivityUtils.isWiFi;
         if (!netIsWiFi) {
           _autoPlay.value = false;
@@ -1237,13 +1246,11 @@ class VideoDetailController extends GetxController
         plPlayerController.cacheVideoQa == null) {
       final isWiFi = netIsWiFi ?? await ConnectivityUtils.isWiFi;
       if (plPlayerController.cacheVideoQa == null) {
-        final fsQa = PlaybackQuality.forNetwork(isWiFi);
+        final fsQa = isWiFi ? Pref.defaultVideoQa : Pref.defaultVideoQaCellular;
         final halfScreenQa = Pref.defaultVideoQaHalfScreen;
         plPlayerController
           // 半屏与蜂窝是两个正交的画质上限，同时命中取较低者（docs/adr/0002）
-          ..cacheVideoQa =
-              !shortVideoFullscreen &&
-                  !plPlayerController.isFullScreen.value &&
+          ..cacheVideoQa = !plPlayerController.isFullScreen.value &&
                   halfScreenQa != null
               ? min(halfScreenQa, fsQa)
               : fsQa
@@ -1267,7 +1274,6 @@ class VideoDetailController extends GetxController
       if (!isCurrent()) return;
     }
 
-    if (isClosed) return;
     if (result case Success(:final response)) {
       data = response;
       if (data.dash != null) await _supplementVideoQualities(response);
@@ -1919,38 +1925,77 @@ class VideoDetailController extends GetxController
     }
   }
 
-  @override
-  void onClose() {
-    plPlayerController.onNeedsPlayerInit = null;
-    if (isEnteringPip) {
-      // 正在进入小窗，保留资源
-      return;
-    }
-    // 页面 pop 后 GetX 才延迟触发 onClose，此时播放器单例可能已被下层视频页
-    // 重新接管（didPopNext -> playerInit 恢复播放）；仅当单例仍持有本页内容时
-    // 才暂停，否则会与下层页面的恢复播放竞速
-    if (plPlayerController.isCurrentVideoSource(bvid: bvid, cid: cid.value)) {
-      plPlayerController.pause();
-    }
+  bool _resourcesDisposed = false;
+  int _pendingStaleRouteDeletes = 0;
+
+  /// Pop 收起动画未结束即被新页面复用时，标记即将到达的旧路由延迟删除，
+  /// 防止旧路由 dispose 误关闭已复用的活跃 controller。
+  void expectStaleRouteDelete() {
+    _pendingStaleRouteDeletes++;
+  }
+
+  void _disposeOwnedResources() {
     cancelBlockListener();
+    stopSkipTimer();
     _dmTrendTaskId++;
+    _dmFetchTaskId++;
     cid.close();
-    if (isFileSource) {
-      cacheLocalProgress();
-    }
     introScrollCtr?.dispose();
     introScrollCtr = null;
-    tabCtr.dispose();
+    if (tabCtr.animation != null) {
+      tabCtr.dispose();
+    }
     _scrollCtr?.dispose();
+    _scrollCtr = null;
     animController
       ?..removeListener(_animListener)
       ..dispose();
+    animController = null;
     subtitles.clear();
     vttSubtitles.clear();
     _acceptingAudioSync = false;
     _pendingAudioSyncPosition = null;
     danmakuMaskController.dispose();
     Get.delete<AiChatController>(tag: heroTag);
+  }
+
+  /// 退休小窗保活的旧视频详情 controller：路由 pop 时 onClose 因 isEnteringPip
+  /// 跳过了清理，小窗关闭或被抢占后在 overlay 移除且脱离 build 阶段后调用。
+  /// 仅当单例仍绑定本实例回调时才解绑 onNeedsPlayerInit，且不 pause，避免误伤新视频。
+  void disposeAfterPip() {
+    isEnteringPip = false;
+    _pendingStaleRouteDeletes = 0;
+    _unbindNeedsPlayerInitIfOwned();
+    if (_resourcesDisposed) return;
+    _resourcesDisposed = true;
+    _disposeOwnedResources();
+    super.onClose();
+  }
+
+  @override
+  void onClose() {
+    if (_pendingStaleRouteDeletes > 0) {
+      _pendingStaleRouteDeletes--;
+      $reopenLifeCycle();
+      return;
+    }
+    if (isEnteringPip) {
+      // 正在进入小窗，保留资源与 onNeedsPlayerInit 回调
+      return;
+    }
+    _unbindNeedsPlayerInitIfOwned();
+    if (_resourcesDisposed) return;
+    _resourcesDisposed = true;
+    // 页面 pop 后 GetX 才延迟触发 onClose，此时播放器单例可能已被下层视频页
+    // 重新接管（didPopNext -> playerInit 恢复播放）；仅当单例仍持有本页内容时
+    // 才暂停，否则会与下层页面的恢复播放竞速
+    if (plPlayerController.isCurrentVideoSource(bvid: bvid, cid: cid.value)) {
+      plPlayerController.pause();
+    }
+    if (isFileSource) {
+      cacheLocalProgress();
+    }
+    _disposeOwnedResources();
     super.onClose();
   }
 
@@ -2035,19 +2080,18 @@ class VideoDetailController extends GetxController
     bool shouldCancel() => taskId != _dmFetchTaskId || isClosed;
     final durationMs =
         data.timeLength ?? plPlayerController.durationInMilliseconds;
-    final future =
-        DanmakuDensityTrend.fetchAll(
-          cid: cid,
-          durationMs: durationMs,
-          shouldCancel: shouldCancel,
-        ).then((elems) {
-          // 失败不留缓存，同一分P内下次触发可重试；被更新的任务顶掉时不动缓存
-          if (elems == null && taskId == _dmFetchTaskId) {
-            _dmElemsCid = null;
-            _dmElemsFuture = null;
-          }
-          return elems;
-        });
+    final future = DanmakuDensityTrend.fetchAll(
+      cid: cid,
+      durationMs: durationMs,
+      shouldCancel: shouldCancel,
+    ).then((elems) {
+      // 失败不留缓存，同一分P内下次触发可重试；被更新的任务顶掉时不动缓存
+      if (elems == null && taskId == _dmFetchTaskId) {
+        _dmElemsCid = null;
+        _dmElemsFuture = null;
+      }
+      return elems;
+    });
     _dmElemsCid = cid;
     _dmElemsFuture = future;
     return future;
@@ -2310,7 +2354,9 @@ class VideoDetailController extends GetxController
           .followedBy(downloadService.waitDownloadQueue)
           .map((e) => e.cid)
           .toSet();
-      final targetCid = isUgc ? ugcIntroCtr.seasonCid ?? cid.value : cid.value;
+      final targetCid = isUgc && videoDetail?.hasSeason == true
+          ? ugcIntroCtr.seasonCid ?? cid.value
+          : cid.value;
       final index = episodes.indexWhere((e) => e.cid == targetCid);
 
       showModalBottomSheet(

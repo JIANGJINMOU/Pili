@@ -1,45 +1,9 @@
 // ignore_for_file: constant_identifier_names
 
 abstract final class SettingBoxKey {
-  static const shortVideoCreatorPlayback = 'shortVideoCreatorPlayback';
-  static const shortVideoOnlyHorizontal = 'shortVideoOnlyHorizontal';
-  static const shortVideoEnabled = 'shortVideoEnabled',
-      shortVideoShowStatusBar = 'shortVideoShowStatusBar',
-      shortVideoAutoPlay = 'shortVideoAutoPlay',
-      shortVideoAutoNext = 'shortVideoAutoNext',
-      shortVideoPreload = 'shortVideoPreload',
-      shortVideoPersonalized = 'shortVideoPersonalized',
-      shortVideoOnlyVertical = 'shortVideoOnlyVertical',
-      shortVideoCellularPreload = 'shortVideoCellularPreload',
-      shortVideoMuted = 'shortVideoMuted',
-      shortVideoCleanScreen = 'shortVideoCleanScreen',
-      shortVideoSubtitles = 'shortVideoSubtitles',
-      shortVideoAspect = 'shortVideoAspect',
-      shortVideoFit = 'shortVideoFit',
-      shortVideoSubtitlePosition = 'shortVideoSubtitlePosition',
-      shortVideoSubtitleColor = 'shortVideoSubtitleColor',
-      shortVideoSubtitleBold = 'shortVideoSubtitleBold',
-      shortVideoSubtitleShadow = 'shortVideoSubtitleShadow',
-      shortVideoSubtitleAlign = 'shortVideoSubtitleAlign',
-      shortVideoSubtitleLines = 'shortVideoSubtitleLines',
-      shortVideoSubtitleLanguage = 'shortVideoSubtitleLanguage',
-      shortVideoSubtitleTranslate = 'shortVideoSubtitleTranslate',
-      shortVideoSubtitleTarget = 'shortVideoSubtitleTarget',
-      shortVideoSubtitleBilingual = 'shortVideoSubtitleBilingual',
-      shortVideoSubtitleFont = 'shortVideoSubtitleFont',
-      shortVideoSubtitleBackground = 'shortVideoSubtitleBackground',
-      shortVideoDanmaku = 'shortVideoDanmaku',
-      shortVideoDanmakuFont = 'shortVideoDanmakuFont',
-      shortVideoDanmakuOpacity = 'shortVideoDanmakuOpacity',
-      shortVideoDanmakuArea = 'shortVideoDanmakuArea',
-      shortVideoFill = 'shortVideoFill',
-      shortVideoHaptics = 'shortVideoHaptics',
-      shortVideoSwipeStyle = 'shortVideoSwipeStyle',
-      shortVideoDoubleTapAction = 'shortVideoDoubleTapAction',
-      shortVideoFixedSpeedEnabled = 'shortVideoFixedSpeedEnabled',
-      shortVideoFixedSpeed = 'shortVideoFixedSpeed';
   static const String fullscreenLayout = 'fullscreenLayout';
   static const String videoPaneRatio = 'videoPaneRatio';
+  static const String videoPaneShowDragHandle = 'videoPaneShowDragHandle';
 
   static const String btmProgressBehavior = 'btmProgressBehavior',
       defaultVideoQa = 'defaultVideoQa',
@@ -233,6 +197,7 @@ abstract final class SettingBoxKey {
       showMemberShop = 'showMemberShop',
       enablePlayAll = 'enablePlayAll',
       enableTapDm = 'enableTapDm',
+      enableTwoFingerDoubleTapDm = 'enableTwoFingerDoubleTapDm',
       setSystemBrightness = 'setSystemBrightness',
       enableAppVolume = 'enableAppVolume',
       appVolume = 'appVolume',
@@ -386,9 +351,8 @@ abstract final class SettingBoxKey {
       msgBadgeMode = 'msgBadgeMode',
       msgUnReadTypeV2 = 'msgUnReadTypeV2',
       navBarSort = 'navBarSort',
-          // 旧版「我的页卡片编辑」的键，仅用于首次迁移到 mineTabs（见 Pref.mineTabs）
-          mineCardSort =
-          'mineCardSort',
+      // 旧版「我的页卡片编辑」的键，仅用于首次迁移到 mineTabs（见 Pref.mineTabs）
+      mineCardSort = 'mineCardSort',
       tempPlayerConf = 'tempPlayerConf',
       reduceLuxColor = 'reduceLuxColor',
       liveCdnUrl = 'liveCdnUrl',
@@ -411,17 +375,17 @@ abstract final class LocalCacheKey {
       danmakuFilterRules = 'danmakuFilterRules',
       lastLocalPlayed = 'lastLocalPlayed',
       downloadFolders = 'downloadFolders',
-          /// 2.1.6 及更早的 fork 用它同时存自动归组，现只在首次启动时读一次，
-          /// 取回用户手工建的文件夹（见 DownloadFolderService 的导入逻辑）。
-          legacyDownloadCollections =
-          'downloadCollections',
+      /// 2.1.6 及更早的 fork 用它同时存自动归组，现只在首次启动时读一次，
+      /// 取回用户手工建的文件夹（见 DownloadFolderService 的导入逻辑）。
+      legacyDownloadCollections = 'downloadCollections',
       mixinKey = 'mixinKey',
       timeStamp = 'timeStamp',
       remarkMids = 'remarkMids',
       cdnNodeList = 'cdnNodeList',
       cdnNodeListTime = 'cdnNodeListTime',
       cdnNodeRegion = 'cdnNodeRegion',
-      shortVideoSearchHistory = 'shortVideoSearchHistory';
+      sponsorBlockServerList = 'sponsorBlockServerList',
+      sponsorBlockServerListTime = 'sponsorBlockServerListTime';
 }
 
 abstract final class VideoBoxKey {
