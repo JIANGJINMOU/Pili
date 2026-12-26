@@ -3,6 +3,7 @@ import 'package:PiliPlus/http/search.dart';
 import 'package:PiliPlus/models/common/search/search_type.dart';
 import 'package:PiliPlus/models/model_rec_video_item.dart';
 import 'package:PiliPlus/models/search/result.dart';
+import 'package:PiliPlus/utils/recommend_filter.dart';
 
 enum ShortVideoSearchOrder {
   totalrank('totalrank', '综合排序'),
@@ -72,13 +73,13 @@ class ShortVideoSearchFeed {
               ));
       if (result case Success(:final response)) {
         final items = response.list ?? [];
-        ended =
-            items.isEmpty ||
-            (response.numResults != null && _page * 20 >= response.numResults!);
-        _page++;
         final playable = items
             .where(
-              (v) => (v.aid ?? 0) > 0 && v.isLive != true && v.isPugv != true,
+              (v) =>
+                  (v.aid ?? 0) > 0 &&
+                  v.isLive != true &&
+                  v.isPugv != true &&
+                  !RecommendFilter.searchShouldRemove(v.owner.mid, v.title),
             )
             .toList();
         var matched = playable.where(_matchesStrict).toList();
@@ -88,6 +89,10 @@ class ShortVideoSearchFeed {
           matched = playable.where(_matchesAny).toList();
         }
         final videos = matched.map(_toVideoItem).toList();
+        // The model may already have removed every blocked author on this page.
+        final total = response.numResults;
+        ended = total == null ? items.isEmpty : _page * 20 >= total;
+        _page++;
         if (videos.isNotEmpty) return videos;
       } else {
         throw StateError('搜索失败，请重试');

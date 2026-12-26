@@ -81,6 +81,8 @@ Future<List<ShortVideoCaption>> loadShortVideoSubtitles(
             ),
           ),
         );
+      } else {
+        throw StateError('字幕加载失败');
       }
     }
     final track = selectShortVideoSubtitle(tracks, language);
@@ -158,6 +160,7 @@ class _ShortVideoSubtitlesState extends State<ShortVideoSubtitles>
   CancelToken? _request;
   final _translations = <String, String>{};
   String _scheduledCue = '';
+  String _cue = '';
   bool _translationFailed = false;
   bool _foreground =
       WidgetsBinding.instance.lifecycleState == null ||
@@ -166,7 +169,7 @@ class _ShortVideoSubtitlesState extends State<ShortVideoSubtitles>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    if (widget.preferences.translate) WidgetsBinding.instance.addObserver(this);
     widget.position.addListener(_onPosition);
     unawaited(_load());
   }
@@ -201,6 +204,15 @@ class _ShortVideoSubtitlesState extends State<ShortVideoSubtitles>
       oldWidget.position.removeListener(_onPosition);
       widget.position.addListener(_onPosition);
     }
+    if (oldWidget.preferences.translate != widget.preferences.translate) {
+      if (widget.preferences.translate) {
+        WidgetsBinding.instance.addObserver(this);
+        final state = WidgetsBinding.instance.lifecycleState;
+        _foreground = state == null || state == AppLifecycleState.resumed;
+      } else {
+        WidgetsBinding.instance.removeObserver(this);
+      }
+    }
     final reload =
         oldWidget.cid != widget.cid ||
         oldWidget.bvid != widget.bvid ||
@@ -209,6 +221,7 @@ class _ShortVideoSubtitlesState extends State<ShortVideoSubtitles>
     if (reload) {
       _cancelTranslation(clear: true);
       _captions = const [];
+      _cue = '';
       _status = '正在加载字幕…';
       unawaited(_load());
     } else {
@@ -253,6 +266,8 @@ class _ShortVideoSubtitlesState extends State<ShortVideoSubtitles>
   }
 
   void _onPosition() {
+    final cue = ShortVideoCaption.at(_captions, widget.position.value);
+    if (cue != _cue) setState(() => _cue = cue);
     if (!_foreground ||
         !widget.preferences.translate ||
         !widget.translationActive ||
@@ -260,7 +275,6 @@ class _ShortVideoSubtitlesState extends State<ShortVideoSubtitles>
         _request != null) {
       return;
     }
-    final cue = ShortVideoCaption.at(_captions, widget.position.value);
     if (cue == _scheduledCue) return;
     _scheduledCue = cue;
     _debounce?.cancel();
@@ -320,54 +334,51 @@ class _ShortVideoSubtitlesState extends State<ShortVideoSubtitles>
   }
 
   @override
-  Widget build(BuildContext context) => IgnorePointer(
-    child: ValueListenableBuilder<Duration>(
-      valueListenable: widget.position,
-      builder: (context, position, _) {
-        final original = _status ?? ShortVideoCaption.at(_captions, position);
-        if (original.isEmpty) return const SizedBox.shrink();
-        final p = widget.preferences;
-        final translated = p.translate ? _translations[original] : null;
-        final text = translated == null || translated == original
-            ? original
-            : p.bilingual
-            ? '$original\n$translated'
-            : translated;
-        return Align(
-          heightFactor: 1,
-          widthFactor: 1,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: p.backgroundOpacity),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: Text(
-                      text,
-                      textAlign: p.align.align,
-                      maxLines: p.bilingual && translated != null
-                          ? 6
-                          : p.lines.count,
-                      overflow: TextOverflow.ellipsis,
-                      style: p.textStyle,
-                    ),
+  Widget build(BuildContext context) {
+    final original = _status ?? _cue;
+    if (original.isEmpty) return const SizedBox.shrink();
+    final p = widget.preferences;
+    final translated = p.translate ? _translations[original] : null;
+    final text = translated == null || translated == original
+        ? original
+        : p.bilingual
+        ? '$original\n$translated'
+        : translated;
+    return IgnorePointer(
+      child: Align(
+        heightFactor: 1,
+        widthFactor: 1,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: p.backgroundOpacity),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    text,
+                    textAlign: p.align.align,
+                    maxLines: p.bilingual && translated != null
+                        ? 6
+                        : p.lines.count,
+                    overflow: TextOverflow.ellipsis,
+                    style: p.textStyle,
                   ),
-                  if (_translationFailed)
-                    const Text(
-                      '翻译暂不可用，显示原字幕',
-                      style: TextStyle(color: Colors.white70, fontSize: 11),
-                    ),
-                ],
-              ),
+                ),
+                if (_translationFailed)
+                  const Text(
+                    '翻译暂不可用，显示原字幕',
+                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+              ],
             ),
           ),
-        );
-      },
-    ),
-  );
+        ),
+      ),
+    );
+  }
 }

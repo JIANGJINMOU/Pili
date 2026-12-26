@@ -19,6 +19,7 @@ import 'package:PiliPlus/pages/short_video/recommendation/candidate.dart';
 import 'package:PiliPlus/pages/short_video/recommendation/user_profile.dart';
 import 'package:PiliPlus/pages/short_video/recommendation/recommendation_engine.dart';
 import 'package:PiliPlus/pages/short_video/recommendation/recommendation_storage.dart';
+import 'package:PiliPlus/pages/short_video/recommendation/watch_session.dart';
 
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/search.dart';
@@ -42,6 +43,7 @@ class ShortVideoSource {
     this.aspectRatio,
     this.quality = 64,
     this.qualityUrls = const {},
+    this.loadMoreQualities,
     this.volume,
   });
 
@@ -55,16 +57,19 @@ class ShortVideoSource {
       : (isVertical ? 9 / 16 : 16 / 9);
   final int quality;
   final Map<int, String> qualityUrls;
+  final Future<void> Function()? loadMoreQualities;
   final Volume? volume;
 
-  int qualityFor(int preferred) => qualityUrls.isEmpty
-      ? quality
-      : qualityUrls.keys
-            .toList(growable: false)
-            .findTargetMedia(
-              (e) => e,
-              preferred,
-            );
+  int qualityFor(int preferred) {
+    if (qualityUrls.isEmpty) return quality;
+    if (qualityUrls.containsKey(preferred)) return preferred;
+    return qualityUrls.keys
+        .toList(growable: false)
+        .findTargetMedia(
+          (id) => id,
+          preferred,
+        );
+  }
 }
 
 class ShortVideoController extends GetxController {
@@ -76,13 +81,13 @@ class ShortVideoController extends GetxController {
     this.sourceResolver,
     this.initialLaunch,
     this.creatorFeedFactory = CreatorVideoFeed.new,
-    this.searchFeedFactory = ShortVideoSearchFeed.new,
     RecommendationStorage? storage,
     RecommendationEngine? engine,
   }) : _metadataLoader =
            metadataLoader ??
            ((index) => VideoHttp.rcmdVideoListApp(freshIdx: index)),
-       _storage = storage ?? RecommendationStorage(),
+       _filterMetadata = metadataLoader != null,
+       _storage = storage ?? RecommendationStorage.shared,
        _engine = engine ?? RecommendationEngine();
 
   final ShortVideoLaunch? initialLaunch;
@@ -93,7 +98,6 @@ class ShortVideoController extends GetxController {
   ShortVideoSearchFeed? searchFeed;
   bool get isSearchFeed => searchFeed != null;
   String? get searchQuery => searchFeed?.query;
-  final ShortVideoSearchFeed Function(String) searchFeedFactory;
   Duration _launchPosition = Duration.zero;
   final launchRevision = 0.obs;
 
@@ -150,12 +154,12 @@ class ShortVideoController extends GetxController {
   ShortVideoPreferences preferences;
   final Future<LoadingState<List<BaseRcmdVideoItemModel>>> Function(int)
   _metadataLoader;
+  final bool _filterMetadata;
   final Future<ShortVideoSource> Function(BaseRcmdVideoItemModel)?
   sourceResolver;
   final RecommendationStorage _storage;
   final RecommendationEngine _engine;
-  ShortVideoProfile? _profile;
-  ShortVideoProfile get profile => _profile ??= _storage.read();
+  ShortVideoProfile get profile => _storage.profile;
   final items = <BaseRcmdVideoItemModel>[].obs;
   final isInitialLoading = false.obs;
   final isLoadingMore = false.obs;
@@ -170,7 +174,7 @@ class ShortVideoController extends GetxController {
   Future<void>? _refill;
   int _refillEpoch = -1;
   Future<void> _writes = Future.value();
-  int profileRevision = 0;
+  int get profileRevision => _storage.revision;
   int get candidateCount => _pool.length;
   int get sourceCacheCount => _sourceCache.length;
 
@@ -212,9 +216,12 @@ class ShortVideoController extends GetxController {
 
   void dislike(BaseRcmdVideoItemModel item) {
     if (item.aid == null) return;
-    profile.dislike(ShortVideoCandidate(item));
+    final candidate = ShortVideoCandidate(item);
+    profile.dislike(candidate);
     _pool.remove(item.aid);
-    if (preferences.personalized) profile.apply(ShortVideoCandidate(item), -20);
+    if (preferences.personalized) {
+      profile.apply(candidate, ShortVideoFeedback.dislike.weight);
+    }
     _save();
   }
 
@@ -227,14 +234,12 @@ class ShortVideoController extends GetxController {
   }
 
   Future<void> clearProfile() {
-    _profile = ShortVideoProfile();
-    profileRevision++;
     // Clearing learned history must not clear the visible queue's identity
     // set: the upstream feed may return these videos again on the next refill.
     _queued
       ..clear()
       ..addAll(items.map((item) => item.aid).whereType<int>());
-    final clearing = _storage.clear();
+    final clearing = _storage.clearProfile();
     _writes = clearing.catchError((Object _) {});
     return clearing;
   }
@@ -260,24 +265,31 @@ class ShortVideoController extends GetxController {
   }
 
   Future<void> refreshFeed() async {
-    if (isSearchFeed) {
+    if (searchFeed case final current?) {
       if (isInitialLoading.value || isClosed) return;
       final epoch = ++_feedEpoch;
-      searchFeed = searchFeedFactory(searchQuery!);
       isInitialLoading.value = true;
       isLoadingMore.value = false;
       errorMessage.value = loadMoreError.value = null;
-      _queued.clear();
       try {
-        final next = await searchFeed!.load();
+        final fresh = ShortVideoSearchFeed(
+          current.query,
+          order: current.order,
+          fetch: current.fetch,
+        );
+        final next = await fresh.load();
         if (isClosed || epoch != _feedEpoch) return;
-        items.assignAll(next);
+        searchFeed = fresh;
         _sourceCache.clear();
-        _queued.addAll(next.map((item) => item.aid!));
+        _queued.clear();
+        items.assignAll(next.where((item) => _queued.add(item.aid!)));
         if (next.isEmpty) errorMessage.value = '暂无标题或标签匹配的视频';
         launchRevision.value++;
       } catch (_) {
-        if (!isClosed && epoch == _feedEpoch) errorMessage.value = '搜索失败，点击重试';
+        if (!isClosed && epoch == _feedEpoch) {
+          errorMessage.value = '搜索失败，点击重试';
+          if (items.isNotEmpty) loadMoreError.value = '刷新失败，已保留原搜索结果';
+        }
       } finally {
         if (!isClosed && epoch == _feedEpoch) isInitialLoading.value = false;
       }
@@ -377,7 +389,8 @@ class ShortVideoController extends GetxController {
               _queued.contains(item.aid) ||
               profile.recent.contains(item.aid) ||
               profile.disliked.contains(item.aid) ||
-              _isGloballyBlocked(item)) {
+              // VideoHttp.rcmdVideoListApp already applies the global filters.
+              (_filterMetadata && _isGloballyBlocked(item))) {
             continue;
           }
           final candidate = ShortVideoCandidate(item);
@@ -509,6 +522,18 @@ class ShortVideoController extends GetxController {
     _sourceCache.removeWhere((aid, _) => !nearby.contains(aid));
   }
 
+  // Keep the selected item and its player alive when changing feed filters.
+  void refillAfterExplicit(int index) {
+    _feedEpoch++;
+    _refreshingVertical = null;
+    _pool.clear();
+    isInitialLoading.value = false;
+    isLoadingMore.value = false;
+    items.removeRange(index + 1, items.length);
+    prefetchAround(index);
+    unawaited(loadMore());
+  }
+
   Future<ShortVideoSource> sourceFor(BaseRcmdVideoItemModel item) {
     final aid = item.aid;
     if (aid == null) {
@@ -586,24 +611,11 @@ class ShortVideoController extends GetxController {
       videoType: VideoType.ugc,
       voiceBalance: voiceBalance,
     );
-    final result = await load(VideoQuality.hdrVivid.code);
+    final (result, isWiFi) = await (
+      load(VideoQuality.hdrVivid.code),
+      PlatformUtils.isMobile ? ConnectivityUtils.isWiFi : Future.value(true),
+    ).wait;
     if (result case Success(:final response)) {
-      if (response.dash?.video?.isNotEmpty == true) {
-        final missing = response.missingVideoQualityBelowHighest;
-        if (missing != -1) {
-          // Supplement advertised streams like the ordinary player; failure
-          // must not discard already playable qualities.
-          try {
-            if (await load(missing).timeout(const Duration(seconds: 2))
-                case Success(response: final additional)) {
-              response.dash!.video!.merge(additional.dash?.video);
-            }
-          } catch (_) {}
-        }
-      }
-      final isWiFi = PlatformUtils.isMobile
-          ? await ConnectivityUtils.isWiFi
-          : true;
       final preferred = PlaybackQuality.forNetwork(isWiFi);
       final preferCodecs = isWiFi
           ? Pref.preferCodecs
@@ -612,39 +624,72 @@ class ShortVideoController extends GetxController {
           ? Pref.defaultAudioQa
           : Pref.defaultAudioQaCellular;
       final dash = response.dash;
-      final byQuality = <int, List<VideoItem>>{};
-      for (final video in dash?.video ?? const <VideoItem>[]) {
-        if (video.playUrls.isNotEmpty) {
-          (byQuality[video.id] ??= []).add(video);
+      Map<int, (VideoItem, String)> selectStreams(List<VideoItem> videos) {
+        final byQuality = <int, List<VideoItem>>{};
+        for (final video in videos) {
+          if (video.playUrls.isNotEmpty) {
+            (byQuality[video.id] ??= []).add(video);
+          }
         }
+        final streams = <int, (VideoItem, String)>{};
+        for (final entry in byQuality.entries) {
+          final candidates = entry.value;
+          VideoItem chosen = candidates.first;
+          final codecNames = candidates
+              .map((v) => v.codecs)
+              .whereType<String>()
+              .where((c) => c.isNotEmpty)
+              .toList();
+          if (codecNames.isNotEmpty && preferCodecs.isNotEmpty) {
+            final targetDecode = VideoUtils.selectCodec(
+              codecNames,
+              preferCodecs,
+            );
+            chosen = candidates.firstWhere(
+              (v) =>
+                  v.codecs != null &&
+                  targetDecode.codes.any(v.codecs!.startsWith),
+              orElse: () => candidates.first,
+            );
+          } else {
+            chosen = candidates.firstWhere(
+              (v) => v.codecid == 12 || v.codecid == 7,
+              orElse: () => candidates.first,
+            );
+          }
+          final cdnUrl = VideoUtils.getCdnUrl(chosen.playUrls);
+          if (cdnUrl.isNotEmpty) {
+            streams[entry.key] = (chosen, cdnUrl);
+          }
+        }
+        return streams;
       }
-      final streams = <int, (VideoItem, String)>{};
-      for (final entry in byQuality.entries) {
-        final candidates = entry.value;
-        VideoItem chosen = candidates.first;
-        final codecNames = candidates
-            .map((v) => v.codecs)
-            .whereType<String>()
-            .where((c) => c.isNotEmpty)
-            .toList();
-        if (codecNames.isNotEmpty && preferCodecs.isNotEmpty) {
-          final targetDecode = VideoUtils.selectCodec(codecNames, preferCodecs);
-          chosen = candidates.firstWhere(
-            (v) =>
-                v.codecs != null &&
-                targetDecode.codes.any(v.codecs!.startsWith),
-            orElse: () => candidates.first,
-          );
-        } else {
-          chosen = candidates.firstWhere(
-            (v) => v.codecid == 12 || v.codecid == 7,
-            orElse: () => candidates.first,
-          );
+
+      final videos = dash?.video ?? const <VideoItem>[];
+      final streams = selectStreams(videos);
+      final missing = videos.isEmpty
+          ? -1
+          : response.missingVideoQualityBelowHighest;
+      Future<Map<int, (VideoItem, String)>> supplement() async {
+        try {
+          if (await load(missing).timeout(const Duration(seconds: 2))
+              case Success(response: final additional)) {
+            return selectStreams(additional.dash?.video ?? const []);
+          }
+        } catch (_) {
+          // An optional request must never discard playable streams.
         }
-        final cdnUrl = VideoUtils.getCdnUrl(chosen.playUrls);
-        if (cdnUrl.isNotEmpty) {
-          streams[entry.key] = (chosen, cdnUrl);
-        }
+        return {};
+      }
+
+      // An exact match or an already better fallback can start immediately.
+      final defer =
+          missing != -1 &&
+          streams.keys.any(
+            (id) => id == preferred || (id > missing && id <= preferred),
+          );
+      if (missing != -1 && !defer) {
+        streams.addAll(await supplement());
       }
       if (streams.isNotEmpty) {
         String? audioUrl;
@@ -658,7 +703,7 @@ class ShortVideoController extends GetxController {
             );
           }
         }
-        final urls = streams.map((quality, stream) {
+        MapEntry<int, String> toUrl(int quality, (VideoItem, String) stream) {
           final video = stream.$2;
           return MapEntry(
             quality,
@@ -667,6 +712,17 @@ class ShortVideoController extends GetxController {
                 : 'edl://!no_chapters;%${video.length}%$video;'
                       '!new_stream;!no_chapters;%${audioUrl.length}%$audioUrl',
           );
+        }
+
+        final urls = streams.map(toUrl);
+        Future<void>? pending;
+        Future<void> loadMore() => pending ??= supplement().then((extra) {
+          for (final entry in extra.entries) {
+            urls.putIfAbsent(
+              entry.key,
+              () => toUrl(entry.key, entry.value).value,
+            );
+          }
         });
         final quality = streams.keys.toList().findTargetMedia(
           (id) => id,
@@ -684,6 +740,7 @@ class ShortVideoController extends GetxController {
               : pageAspectRatio,
           quality: quality,
           qualityUrls: urls,
+          loadMoreQualities: defer ? loadMore : null,
           volume: response.volume,
         );
       }

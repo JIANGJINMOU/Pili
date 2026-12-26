@@ -26,6 +26,7 @@ import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
 import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/user_whitelist.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -391,7 +392,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
   String? _error;
   String _nextOffset = '';
   int _page = 1;
-  int _sort = 1;
+  late int _sort;
   late int _count = widget.commentCount;
   ReplyItemModel? _activeThread;
   ReplyItemModel? _replyTo;
@@ -402,6 +403,8 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
   @override
   void initState() {
     super.initState();
+    final sort = widget.root == null ? Pref.replySortType : Pref.reply2SortType;
+    _sort = sort == .time ? 0 : 1;
     _scrollController.addListener(_onScroll);
     unawaited(_load(refresh: true));
     if (widget.focusComposer) {
@@ -431,7 +434,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
     }
   }
 
-  Future<void> _load({bool refresh = false}) async {
+  Future<void> _load({bool refresh = false, int emptyPagesLeft = 3}) async {
     if (!refresh && (_loading || _loadingMore || _isEnd)) {
       return;
     }
@@ -455,6 +458,10 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
       final bool isEnd;
       String? nextOffset;
       final root = widget.root;
+      // ReplyGrpc filters before conversion, while UP exemptions are available.
+      final filteredByGrpc = root == null
+          ? widget.loadReplies == loadShortVideoReplies
+          : widget.loadThread == loadShortVideoThread;
       if (root == null) {
         final result = await widget.loadReplies(
           isLogin: Accounts.main.isLogin,
@@ -475,13 +482,13 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
         } else {
           throw result;
         }
-      } else if (identical(widget.loadThread, loadShortVideoThread)) {
+      } else if (filteredByGrpc) {
         final result = await ReplyGrpc.detailList(
           type: 1,
           oid: widget.aid,
           root: root.rpid!,
           rpid: 0,
-          mode: Mode.MAIN_LIST_TIME,
+          mode: _sort == 0 ? Mode.MAIN_LIST_TIME : Mode.MAIN_LIST_HOT,
           offset: _nextOffset.isEmpty ? null : _nextOffset,
         );
         if (result case Success(:final response)) {
@@ -506,10 +513,9 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
           incoming = response.replies ?? [];
           total = response.page?.count ?? response.root?.rcount;
           final size = response.page?.size ?? 20;
-          isEnd =
-              incoming.isEmpty ||
-              (size > 0 && incoming.length < size) ||
-              (total != null && _page * size >= total);
+          isEnd = total != null && size > 0
+              ? _page * size >= total
+              : incoming.isEmpty || incoming.length < size;
         } else {
           throw result;
         }
@@ -518,16 +524,24 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
       final known = refresh
           ? <int>{}
           : _comments.map((item) => item.rpid).whereType<int>().toSet();
-      final unique = incoming.where((item) {
-        if (shouldHideShortVideoReply(item)) return false;
+      final unique = <ReplyItemModel>[];
+      for (final item in incoming) {
+        if (!filteredByGrpc && shouldHideShortVideoReply(item)) continue;
         final id = item.rpid;
-        return id == null || known.add(id);
-      });
+        if (id != null && !known.add(id)) continue;
+        if (!filteredByGrpc && item.replies != null) {
+          item.replies = item.replies!
+              .where((reply) => !shouldHideShortVideoReply(reply))
+              .toList();
+        }
+        unique.add(item);
+      }
+      final stalled = nextOffset != null && nextOffset == _nextOffset;
       setState(() {
         if (refresh) _comments.clear();
         _comments.addAll(unique);
         _nextOffset = nextOffset ?? _nextOffset;
-        _isEnd = isEnd;
+        _isEnd = isEnd || stalled;
         _page++;
         _loading = false;
         _loadingMore = false;
@@ -535,6 +549,10 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
         if (total != null) _count = total;
       });
       if (total != null) widget.onCountChanged(total);
+      // A filtered or duplicate-only page may leave nothing to scroll.
+      if (unique.isEmpty && !_isEnd && emptyPagesLeft > 0) {
+        await _load(emptyPagesLeft: emptyPagesLeft - 1);
+      }
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
@@ -601,6 +619,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
     }
     final rpid = item.rpid;
     if (rpid == null || !_pendingLikes.add(rpid)) return;
+    final onLikeChanged = widget.onLikeChanged;
     final wasLiked = item.action == 1;
     final oldAction = item.action;
     final oldLikes = item.like;
@@ -630,7 +649,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
       _pendingLikes.remove(rpid);
       // The thread can have closed while the request was pending. Its root
       // model is shared with the parent, which still needs to repaint rollback.
-      widget.onLikeChanged?.call();
+      onLikeChanged?.call();
     }
   }
 
@@ -883,7 +902,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
   }
 
   Widget _buildListBody(ColorScheme colorScheme) {
-    if (_loading) {
+    if (_loading || _loadingMore) {
       return const Center(
         child: SizedBox.square(
           dimension: 32,
@@ -908,7 +927,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
               ),
               const SizedBox(height: 10),
               FilledButton.tonal(
-                onPressed: () => _load(refresh: true),
+                onPressed: () => _load(refresh: _page == 1),
                 child: const Text('重新加载'),
               ),
             ],
@@ -917,6 +936,11 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
       );
     }
     if (_comments.isEmpty) {
+      if (!_isEnd) {
+        return Center(
+          child: TextButton(onPressed: _load, child: const Text('继续加载')),
+        );
+      }
       return Center(
         child: Text(
           widget.root == null ? '还没有评论，来抢沙发吧' : '还没有回复，来说两句吧',
@@ -930,7 +954,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
   Widget _buildCommentRow(ColorScheme colorScheme, int index) {
     if (index == _comments.length) {
       return InkWell(
-        onTap: _error == null ? null : _load,
+        onTap: _isEnd || _loadingMore ? null : _load,
         child: SizedBox(
           height: 54,
           child: Center(
@@ -940,9 +964,7 @@ class _ShortVideoCommentSheetState extends State<_ShortVideoCommentSheet>
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : Text(
-                    _error != null
-                        ? '加载失败，点击重试'
-                        : (_isEnd ? '没有更多了' : '继续上滑加载'),
+                    _error != null ? '加载失败，点击重试' : (_isEnd ? '没有更多了' : '继续加载'),
                     style: TextStyle(
                       fontSize: 12,
                       color: colorScheme.outline,
@@ -1091,9 +1113,7 @@ class _ShortCommentTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final member = item.member;
-    final replies = (item.replies ?? const <ReplyItemModel>[])
-        .where((r) => !shouldHideShortVideoReply(r))
-        .toList();
+    final replies = item.replies ?? const <ReplyItemModel>[];
     final pictures = item.content?.pictures
         ?.where((p) => p.imgSrc?.isNotEmpty == true)
         .toList();

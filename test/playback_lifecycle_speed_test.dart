@@ -90,6 +90,19 @@ class Feed extends ShortVideoController {
   final Completer<void>? feedGate;
   final int count;
   int sourceRequests = 0;
+  @override
+  Future<ShortVideoSource> sourceForPart(
+    BaseRcmdVideoItemModel item,
+    int cid,
+  ) async {
+    requestedParts.add(cid);
+    return ShortVideoSource(
+      url: 'https://example.invalid/part/$cid',
+      cid: cid,
+      isVertical: true,
+    );
+  }
+
   final requestedParts = <int>[];
   int moreRequests = 0;
   @override
@@ -155,6 +168,10 @@ class RecordingPlayer implements Player {
   final events = RecordingStreams();
   bool playing = false;
   int opens = 0;
+  int pauses = 0;
+  Completer<void>? pauseGate;
+  int volumeChanges = 0;
+  Completer<void>? volumeGate;
   int disposals = 0;
   int seeks = 0;
   Duration position = Duration.zero;
@@ -179,12 +196,16 @@ class RecordingPlayer implements Player {
         playing = true;
         events.playingEvents.add(true);
       case #pause:
+        pauses++;
         playing = false;
         events.playingEvents.add(false);
+        if (pauseGate != null) return pauseGate!.future;
       case #setRate:
         rate = invocation.positionalArguments.first as double;
       case #setVolume:
         volume = invocation.positionalArguments.first as double;
+        volumeChanges++;
+        if (volumeGate != null) return volumeGate!.future;
       case #seek:
         seeks++;
         position = invocation.positionalArguments.first as Duration;
@@ -293,6 +314,7 @@ void main() {
   Future<void> mount(
     WidgetTester tester, {
     Completer<void>? openGate,
+    Completer<void>? volumeGate,
     Completer<void>? sourceGate,
     Completer<void>? feedGate,
     Future<bool> Function()? networkAllowed,
@@ -321,14 +343,16 @@ void main() {
           networkAllowed: networkAllowed,
           playerFactory: () async {
             if (failCreation) throw StateError('fixture playback failure');
-            final player = RecordingPlayer()..openGate = openGate;
+            final player = RecordingPlayer()
+              ..volumeGate = volumeGate
+              ..openGate = openGate;
             players.add(player);
             return (player: player, video: null);
           },
         ),
       ),
     );
-    if (openGate == null && feedGate == null) {
+    if (volumeGate == null && openGate == null && feedGate == null) {
       await tester.pumpAndSettle();
     } else {
       await tester.pump();
@@ -1344,6 +1368,10 @@ void main() {
       position.value = const Duration(seconds: 1);
       await tester.pump();
       expect(find.text('当前字幕'), findsOneWidget);
+      final cue = tester.widget(find.text('当前字幕'));
+      position.value = const Duration(milliseconds: 1500);
+      await tester.pump();
+      expect(tester.widget(find.text('当前字幕')), same(cue));
       old.complete([const ShortVideoCaption(1, 2, '过期字幕')]);
       await tester.pump();
       expect(find.text('过期字幕'), findsNothing);
@@ -1729,6 +1757,132 @@ void main() {
     expect(tester.widget<PageView>(find.byType(PageView)).controller!.page, 1);
     expect(players.last.volume, closeTo(60, .001));
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('orientation change preserves explicit playback and progress', (
+    tester,
+  ) async {
+    await mount(tester, initialLaunch: launch(81, 123, 27));
+    final player = players.single;
+    await tester.runAsync(
+      () => GStorage.setting.put(SettingBoxKey.shortVideoOnlyHorizontal, true),
+    );
+    await tester.pumpAndSettle();
+    expect(players.single, same(player));
+    expect(player.playing, isTrue);
+    expect(player.position, const Duration(seconds: 27));
+    expect(player.opens, 1);
+    expect(player.disposals, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('drag and snap back keep the current video widget intact', (
+    tester,
+  ) async {
+    await mount(tester);
+    final current = find.byWidgetPredicate(
+      (w) => w is ShortVideoItem && w.current,
+    );
+    final before = tester.widget(current);
+    final drag = await tester.startGesture(const Offset(160, 400));
+    await drag.moveBy(const Offset(0, -40));
+    await drag.moveBy(const Offset(0, -70));
+    await tester.pump();
+    final during = tester.widget(current);
+    await tester.pump(const Duration(milliseconds: 200));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(tester.widget(current), same(before));
+    expect(during, same(before));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('disposed player never opens after a pending volume command', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    await mount(tester, volumeGate: gate);
+    final player = players.single;
+    expect(player.volumeChanges, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    gate.complete();
+    await tester.pump();
+    expect(player.disposals, 1);
+    expect(player.opens, 0);
+  });
+
+  testWidgets('preparing a muted neighbour avoids redundant native commands', (
+    tester,
+  ) async {
+    await tester.runAsync(
+      () => GStorage.setting.put(SettingBoxKey.shortVideoPreload, true),
+    );
+    await mount(tester, networkAllowed: () async => true);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(players, hasLength(2));
+    expect(players.last.opens, 1);
+    expect(players.last.playing, isFalse);
+    expect(players.last.volumeChanges, 1);
+    expect(players.last.pauses, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('exhausted buffering retries still offer manual recovery', (
+    tester,
+  ) async {
+    await mount(tester);
+    for (var i = 0; i < 4; i++) {
+      players.last.events.bufferingEvents.add(true);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+    }
+    expect(players, hasLength(4));
+    expect(find.textContaining('网络缓冲超时'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'fullscreen return restores a different part at its own position',
+    (tester) async {
+      await mount(tester);
+      await tester.tap(find.byTooltip('全屏').hitTestable());
+      await tester.pumpAndSettle();
+      final onReturn =
+          Get.arguments['shortVideoOnReturn']
+              as void Function(int, Duration, bool);
+      onReturn(4321, const Duration(seconds: 17), false);
+      Get.back();
+      await tester.pumpAndSettle();
+      expect(players.single.openedMedia!.uri, endsWith('/part/4321'));
+      expect(players.single.position, const Duration(seconds: 17));
+      expect(players.single.playing, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('leaving during retry releases the player after native pause', (
+    tester,
+  ) async {
+    await mount(tester);
+    final player = players.single;
+    final pool = tester
+        .widget<ShortVideoItem>(find.byType(ShortVideoItem).first)
+        .playerPool!;
+    final pause = player.pauseGate = Completer<void>();
+    player.events.errorEvents.add('offline');
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(seconds: 2));
+    expect(player.pauses, 1);
+    expect(pool.reserved, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    pause.complete();
+    await tester.pump();
+    expect(player.disposals, 1);
+    expect(pool.reserved, 0);
   });
 
   testWidgets('normal portrait vertical drags only page through videos', (

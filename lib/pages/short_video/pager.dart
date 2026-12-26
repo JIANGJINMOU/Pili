@@ -150,7 +150,8 @@ class ShortVideoPager extends StatelessWidget {
           if (WidgetsBinding.instance.schedulerPhase ==
               SchedulerPhase.persistentCallbacks) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (controller.hasClients &&
+              if (context.mounted &&
+                  controller.hasClients &&
                   controller.position.isScrollingNotifier.value) {
                 onScrollingChanged(true);
               }
@@ -162,7 +163,8 @@ class ShortVideoPager extends StatelessWidget {
           // Scroll notifications arrive after layout. Update playback on the
           // next frame instead of marking the ancestor dirty during layout.
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!controller.hasClients ||
+            if (!context.mounted ||
+                !controller.hasClients ||
                 controller.position.isScrollingNotifier.value) {
               return;
             }
@@ -190,7 +192,7 @@ class ShortVideoPager extends StatelessWidget {
         itemBuilder: (context, index) {
           return KeyedSubtree(
             key: itemKey?.call(index),
-            child: RepaintBoundary(child: itemBuilder(context, index)),
+            child: itemBuilder(context, index),
           );
         },
       ),

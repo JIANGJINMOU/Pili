@@ -1,6 +1,7 @@
 import 'package:PiliPlus/models/common/search/video_search_type.dart';
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models/search/result.dart';
@@ -10,8 +11,11 @@ import 'package:PiliPlus/pages/short_video/controller.dart';
 import 'package:PiliPlus/pages/short_video/launch.dart';
 import 'package:PiliPlus/pages/short_video/preferences.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
+import 'package:PiliPlus/utils/recommend_filter.dart';
+import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
 
 SearchVideoItemModel video(
@@ -31,6 +35,79 @@ SearchVideoItemModel video(
 });
 
 void main() {
+  setUpAll(() async {
+    GStorage.setting = await Hive.openBox('setting', bytes: Uint8List(0));
+    GStorage.localCache = await Hive.openBox('localCache', bytes: Uint8List(0));
+  });
+  tearDownAll(Hive.close);
+
+  test('search skips filtered pages and respects the search filter switch', () async {
+    final enabled = RecommendFilter.applyFilterToSearch;
+    final blocked = RecommendFilter.recommendBlockedMids;
+    final patterns = RecommendFilter.rcmdRegExp;
+    final filter = RecommendFilter.enableFilter;
+    addTearDown(() {
+      RecommendFilter.applyFilterToSearch = enabled;
+      RecommendFilter.recommendBlockedMids = blocked;
+      RecommendFilter.rcmdRegExp = patterns;
+      RecommendFilter.enableFilter = filter;
+    });
+    RecommendFilter.applyFilterToSearch = true;
+    RecommendFilter.recommendBlockedMids = {77: 'blocked'};
+    RecommendFilter.rcmdRegExp = [RegExp('广告')];
+    RecommendFilter.enableFilter = true;
+    final calls = <int>[];
+    final feed = ShortVideoSearchFeed('猫', fetch: (_, page) async {
+      calls.add(page);
+      return Success(SearchVideoData(
+        numResults: 60,
+        list: page == 1 ? [] : [
+          video(1, '猫广告'),
+          video(2, '猫')..owner.mid = 77,
+          video(3, '猫'),
+        ],
+      ));
+    });
+    expect((await feed.load()).single.aid, 3);
+    expect(calls, [1, 2]);
+    RecommendFilter.applyFilterToSearch = false;
+    expect((await feed.load()).map((v) => v.aid), [1, 2, 3]);
+    expect(feed.ended, isTrue);
+  });
+
+  test('failed refresh preserves sorted search cursor and deduplication', () async {
+    final pages = <int>[];
+    final feed = ShortVideoSearchFeed(
+      '猫',
+      order: ShortVideoSearchOrder.pubdate,
+      fetch: (_, page) async {
+        pages.add(page);
+        if (pages.length == 2) return const Error('offline');
+        return Success(SearchVideoData(
+          numResults: 40,
+          list: [video(1, '猫'), video(page + 1, '猫')],
+        ));
+      },
+    );
+    final first = await feed.load();
+    final c = ShortVideoController(initialLaunch: ShortVideoLaunch(
+      item: first.first,
+      searchFeed: feed,
+      searchItems: first,
+    ))..onInit();
+    addTearDown(c.onClose);
+    await c.refreshFeed();
+    expect(c.searchFeed, same(feed));
+    expect(c.loadMoreError.value, isNotNull);
+    await c.loadMore();
+    expect(c.items.map((v) => v.aid), [1, 2, 3]);
+    await c.refreshFeed();
+    expect(c.searchFeed, isNot(same(feed)));
+    expect(c.searchFeed!.order, ShortVideoSearchOrder.pubdate);
+    expect(c.items.map((v) => v.aid), [1, 2]);
+    expect(pages, [1, 1, 2, 1]);
+  });
+
   test('search matches title and tags, excludes description-only results, and retries same page', () async {
     final calls = <(String, int)>[];
     var fail = true;

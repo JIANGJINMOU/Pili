@@ -1006,7 +1006,9 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
         _transferredPlayerRefToPip ||
         PipOverlayService.isCurrentOwner(videoDetailController);
     final onShortVideoReturn = videoDetailController.args['shortVideoOnReturn'];
-    if (onShortVideoReturn is void Function(int, Duration, bool)) {
+    if (onShortVideoReturn is void Function(int, Duration, bool) &&
+        videoDetailController.args['shortVideoBvid'] ==
+            videoDetailController.bvid) {
       onShortVideoReturn(
         videoDetailController.cid.value,
         Duration(

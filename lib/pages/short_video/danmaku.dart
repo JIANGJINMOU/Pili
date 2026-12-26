@@ -172,7 +172,8 @@ class _ShortVideoDanmakuState extends State<ShortVideoDanmaku> {
     final attempts = _failedCount[segment] ?? 0;
     if (attempts >= _maxSegmentRetries) return false;
     final lastFail = _failedAt[segment];
-    if (lastFail != null && widget.now().difference(lastFail) < _retryCooldown) {
+    if (lastFail != null &&
+        widget.now().difference(lastFail) < _retryCooldown) {
       return false;
     }
     return true;
@@ -227,12 +228,7 @@ class _ShortVideoDanmakuState extends State<ShortVideoDanmaku> {
       _canvas!.clear();
       _last = now - 1;
     }
-    final minWeight = _minWeight;
-    final ruleFilter = _ruleFilter;
-    final blocked = _blockTypes;
-    final blockColorful = blocked.contains(6);
-    var count = 0;
-    final entries = _segments[segment] ?? <DanmakuElem>[];
+    final entries = _segments[segment] ?? const <DanmakuElem>[];
     var low = 0;
     var high = entries.length;
     while (low < high) {
@@ -243,6 +239,16 @@ class _ShortVideoDanmakuState extends State<ShortVideoDanmaku> {
         high = mid;
       }
     }
+    // Most position ticks have no new comments. Skip all filter reads then.
+    if (low == entries.length || entries[low].progress > now) {
+      _last = now;
+      return;
+    }
+    final minWeight = _minWeight;
+    final ruleFilter = _ruleFilter;
+    final blocked = _blockTypes;
+    final blockColorful = blocked.contains(6);
+    var count = 0;
     for (var index = low; index < entries.length; index++) {
       final entry = entries[index];
       if (entry.progress > now) break;

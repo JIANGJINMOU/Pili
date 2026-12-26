@@ -174,11 +174,29 @@ void main() {
   });
 
   test(
-    'missing high-bitrate stream is supplemented like the ordinary player',
+    'saved missing quality is loaded before selecting the stream',
+    () async {
+      await PlaybackQuality.save(112);
+      supplement = true;
+      qualities = [120, 80, 64];
+      final source = await resolve();
+      expect(source.quality, 112);
+      expect(calls.map((c) => c['qn']), [129, 112]);
+    },
+  );
+
+  test(
+    'available target skips the second request until the quality menu opens',
     () async {
       supplement = true;
       qualities = [120, 80, 64];
       final source = await resolve();
+      expect(calls.single['qn'], 129);
+      expect(source.quality, 120);
+      await Future.wait([
+        source.loadMoreQualities!(),
+        source.loadMoreQualities!(),
+      ]);
       expect(calls.map((c) => c['qn']), [129, 112]);
       expect(source.qualityUrls.keys, containsAll([120, 112, 80, 64]));
     },
@@ -191,6 +209,7 @@ void main() {
       supplementFails = true;
       qualities = [120, 80, 64];
       final source = await resolve();
+      await source.loadMoreQualities!();
       expect(source.qualityUrls.keys, unorderedEquals([120, 80, 64]));
     },
   );

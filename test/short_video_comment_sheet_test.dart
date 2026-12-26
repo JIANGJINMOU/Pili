@@ -1,9 +1,17 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart' as pb;
+import 'package:PiliPlus/grpc/bilibili/pagination.pb.dart'
+    show FeedPaginationReply;
+import 'package:PiliPlus/grpc/grpc_req.dart';
+import 'package:PiliPlus/grpc/reply.dart';
+import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/reply.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
+import 'package:PiliPlus/models/common/reply/reply_sort_type.dart';
 import 'package:PiliPlus/models/model_rec_video_item.dart';
 import 'package:PiliPlus/models_new/reply/content.dart';
 import 'package:PiliPlus/models_new/reply/cursor.dart';
@@ -19,6 +27,8 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:dio/dio.dart' as dio;
+import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:hive_ce/hive.dart';
@@ -271,15 +281,15 @@ void main() {
   ) async {
     _loginForTest();
     final gate = Completer<LoadingState<void>>();
+    var calls = 0;
     await _pumpFeed(
       tester,
       loadReplies: _loadWithThreads,
-      likeComment: ({
-        required type,
-        required oid,
-        required rpid,
-        required action,
-      }) => gate.future,
+      likeComment:
+          ({required type, required oid, required rpid, required action}) {
+            calls++;
+            return calls == 1 ? gate.future : Future.value(const Success(null));
+          },
     );
     await tester.tap(find.text('打开评论 0'));
     await tester.pumpAndSettle();
@@ -295,9 +305,16 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.favorite_rounded));
+    await tester.pump();
+    expect(calls, 1);
     gate.completeError(StateError('late failure'));
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.favorite_rounded), findsNothing);
+    await tester.tap(find.byIcon(Icons.favorite_border_rounded).first);
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -453,6 +470,157 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('gRPC keeps exempt replies and advances past a filtered page', (
+    tester,
+  ) async {
+    final oldLevel = ReplyGrpc.replyMinLevel;
+    final oldKeep = ReplyGrpc.keepUpLikeReply;
+    ReplyGrpc.replyMinLevel = 3;
+    ReplyGrpc.keepUpLikeReply = true;
+    addTearDown(() {
+      ReplyGrpc.replyMinLevel = oldLevel;
+      ReplyGrpc.keepUpLikeReply = oldKeep;
+    });
+    await tester.runAsync(
+      () => GStorage.setting.putAll({
+        SettingBoxKey.replySortType: ReplySortType.time.index,
+        SettingBoxKey.reply2SortType: ReplySortType.hot.index,
+      }),
+    );
+    addTearDown(
+      () => GStorage.setting.deleteAll([
+        SettingBoxKey.replySortType,
+        SettingBoxKey.reply2SortType,
+      ]),
+    );
+
+    pb.ReplyInfo reply(int id, String message, {bool keep = true}) =>
+        pb.ReplyInfo(
+          id: Int64(id),
+          mid: Int64(id),
+          member: pb.Member(mid: Int64(id), level: Int64.ONE),
+          content: pb.Content(message: message),
+          replyControl: pb.ReplyControl(upLike: keep),
+        );
+    final modes = <pb.Mode>[];
+    final offsets = <String>[];
+    final mock = dio.InterceptorsWrapper(
+      onRequest: (options, handler) {
+        if (!options.path.endsWith('/MainList') &&
+            !options.path.endsWith('/DetailList')) {
+          handler.next(options);
+          return;
+        }
+        final bytes = GrpcReq.decompressProtobuf(options.data as Uint8List);
+        final Uint8List body;
+        if (options.path.endsWith('/MainList')) {
+          modes.add(pb.MainListReq.fromBuffer(bytes).mode);
+          body = pb.MainListReply(
+            replies: [
+              reply(100, '保留主评')
+                ..count = Int64(2)
+                ..replies.add(reply(101, '保留预览')),
+              reply(200, '过滤主评', keep: false),
+            ],
+          ).writeToBuffer();
+        } else {
+          final request = pb.DetailListReq.fromBuffer(bytes);
+          modes.add(request.mode);
+          offsets.add(request.pagination.offset);
+          final first = offsets.length == 1;
+          body = pb.DetailListReply(
+            root: pb.ReplyInfo(
+              count: Int64(2),
+              replies: [
+                if (first)
+                  reply(102, '过滤回复', keep: false)
+                else
+                  reply(103, '保留回复'),
+              ],
+            ),
+            paginationReply: FeedPaginationReply(nextOffset: first ? 'p2' : ''),
+          ).writeToBuffer();
+        }
+        handler.resolve(
+          dio.Response<Uint8List>(
+            requestOptions: options,
+            headers: dio.Headers()..set('Grpc-Status', '0'),
+            data: GrpcReq.compressProtobuf(body),
+          ),
+        );
+      },
+    );
+    Request();
+    Request.dio.interceptors.add(mock);
+    addTearDown(() => Request.dio.interceptors.remove(mock));
+    await _pumpFeed(
+      tester,
+      loadReplies: loadShortVideoReplies,
+      loadThread: loadShortVideoThread,
+    );
+    await tester.tap(find.text('打开评论 0'));
+    await tester.pumpAndSettle();
+    expect(find.text('最新'), findsOneWidget);
+    expect(find.text('保留主评'), findsOneWidget);
+    expect(find.textContaining('保留预览'), findsOneWidget);
+    expect(find.text('过滤主评'), findsNothing);
+    await tester.tap(find.text('共 2 条回复'));
+    await tester.pumpAndSettle();
+    expect(offsets, ['', 'p2']);
+    expect(modes, [
+      pb.Mode.MAIN_LIST_TIME,
+      pb.Mode.MAIN_LIST_HOT,
+      pb.Mode.MAIN_LIST_HOT,
+    ]);
+    expect(find.text('过滤回复'), findsNothing);
+    expect(find.text('保留回复'), findsOneWidget);
+  });
+
+  testWidgets('empty pages stop automatically and resume at the next page', (
+    tester,
+  ) async {
+    final pages = <int>[];
+    await _pumpFeed(
+      tester,
+      loadReplies: _loadWithThreads,
+      loadThread:
+          ({
+            required isLogin,
+            required oid,
+            required root,
+            required pageNum,
+            required type,
+            isCheck = false,
+          }) async {
+            pages.add(pageNum);
+            if (pages.length == 5) return const Error('分页失败');
+            return Success(
+              ReplyReplyData(
+                page: ReplyPage(num: pageNum, size: 1, count: 5),
+                replies: [
+                  if (pageNum == 5)
+                    ReplyItemModel(
+                      rpid: 105,
+                      content: ReplyContent(message: '末页'),
+                    ),
+                ],
+              ),
+            );
+          },
+    );
+    await tester.tap(find.text('打开评论 0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('共 3 条回复'));
+    await tester.pumpAndSettle();
+    expect(pages, [1, 2, 3, 4]);
+    await tester.tap(find.text('继续加载'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新加载'));
+    await tester.pumpAndSettle();
+    expect(pages, [1, 2, 3, 4, 5, 5]);
+    expect(find.text('末页'), findsOneWidget);
+  });
 
   testWidgets('reply pagination deduplicates and network error can retry', (
     tester,

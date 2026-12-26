@@ -32,14 +32,7 @@ class CreatorVideoFeed {
       final cursor =
           last?.param ??
           (last?.bvid == null ? null : IdUtils.bv2av(last!.bvid!).toString());
-      ended =
-          response.hasNext == false ||
-          items.isEmpty ||
-          cursor == null ||
-          cursor == _cursor;
-      if (cursor != null) _cursor = cursor;
-      _firstPage = false;
-      return items
+      final videos = items
           .where((v) => v.isPgc != true && v.isPugv != true && v.bvid != null)
           .map(
             (v) => RcmdVideoItemModel.fromJson({
@@ -56,6 +49,15 @@ class CreatorVideoFeed {
             }),
           )
           .toList();
+      // Only advance once the entire page has been converted successfully.
+      ended =
+          response.hasNext == false ||
+          items.isEmpty ||
+          cursor == null ||
+          cursor == _cursor;
+      if (cursor != null) _cursor = cursor;
+      _firstPage = false;
+      return videos;
     }
     throw StateError('UP主视频加载失败，请重试');
   }

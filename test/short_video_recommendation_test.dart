@@ -101,6 +101,28 @@ void main() {
     expect(selected.position, Duration.zero);
   });
 
+  test('UP conversion failure does not consume the last page', () async {
+    final calls = <(String, bool)>[];
+    final feed = CreatorVideoFeed(42, 99, fetch: (cursor, first) async {
+      calls.add((cursor, first));
+      return Success(SpaceArchiveData(
+        hasNext: false,
+        item: [
+          SpaceArchiveItem.fromJson({
+            'param': '101',
+            'bvid': calls.length == 1 ? 'BV' : IdUtils.av2bv(101),
+            'title': 'UP video',
+          }),
+        ],
+      ));
+    });
+    await expectLater(feed.load(), throwsRangeError);
+    expect(feed.ended, isFalse);
+    expect((await feed.load()).single.aid, 101);
+    expect(calls, [('99', true), ('99', true)]);
+    expect(feed.ended, isTrue);
+  });
+
   test('UP cursor retries keep the cursor and stop at end', () async {
     final calls = <(String, bool)>[];
     var fail = true;
@@ -273,6 +295,26 @@ void main() {
     c.onClose();
   });
 
+  test('shared controllers invalidate old sessions without affecting other stores', () async {
+    final storage = MemoryStorage();
+    final a = ShortVideoController(storage: storage);
+    final b = ShortVideoController(storage: storage);
+    final other = ShortVideoController(storage: MemoryStorage());
+    final before = b.profileRevision;
+    a.recordExposure(item(1));
+    b.dislike(item(2));
+    a.recordWeight(item(3), 5);
+    expect(storage.value.recent, contains(1));
+    expect(storage.value.disliked, contains(2));
+    expect(storage.value.authors['2'], ShortVideoFeedback.dislike.weight);
+    expect(other.profile.recent, isEmpty);
+    await a.clearProfile();
+    b.recordWeight(item(3), 8, revision: before);
+    expect(b.profile.authors, isEmpty);
+    expect(storage.value.authors, isEmpty);
+    expect(other.profileRevision, 0);
+  });
+
   test('late watch checkpoints cannot restore a cleared profile', () async {
     final storage = MemoryStorage();
     final c = ShortVideoController(storage: storage);
@@ -361,10 +403,19 @@ void main() {
       Hive.init(directory.path);
       GStorage.localCache = await Hive.openBox('recommendation');
       try {
-        final controller = ShortVideoController()
-          ..recordExposure(item(1))
-          ..recordWeight(item(1), 8);
-        await RecommendationStorage().clear();
+        final controller = ShortVideoController()..recordExposure(item(1));
+        final creator = ShortVideoController()..recordWeight(item(2), 8);
+        controller.recordExposure(item(3));
+        await controller.flushProfile;
+        expect(RecommendationStorage().read().authors['2'], 8);
+        expect(RecommendationStorage().read().recent, containsAll([1, 3]));
+        final oldRevision = creator.profileRevision;
+        controller.recordWeight(item(1), 8);
+        final clearing = RecommendationStorage().clear();
+        expect(creator.profile.recent, isEmpty);
+        creator.recordWeight(item(2), 5, revision: oldRevision);
+        await clearing;
+        await creator.flushProfile;
         await controller.flushProfile;
         expect(RecommendationStorage().read().authors, isEmpty);
         expect(RecommendationStorage().read().recent, isEmpty);

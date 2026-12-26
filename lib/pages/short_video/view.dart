@@ -93,7 +93,7 @@ class _ShortVideoPageState extends State<ShortVideoPage>
     with WidgetsBindingObserver {
   late final ShortVideoController _controller;
   String? _controllerTag;
-  final PageController _pageController = PageController();
+  final PageController _pageController = PageController(keepPage: false);
   int _currentIndex = 0;
   bool _appActive =
       WidgetsBinding.instance.lifecycleState == null ||
@@ -215,10 +215,20 @@ class _ShortVideoPageState extends State<ShortVideoPage>
               previous.onlyHorizontal != _preferences.onlyHorizontal) &&
           !_controller.isCreatorFeed &&
           !_controller.isSearchFeed) {
-        _controller.items.clear();
-        unawaited(_refresh());
+        final items = _controller.items;
+        if (_currentIndex < items.length &&
+            _controller.isExplicitVideo(items[_currentIndex])) {
+          _controller.refillAfterExplicit(_currentIndex);
+        } else {
+          items.clear();
+          unawaited(_refresh());
+        }
       }
-      _schedulePreload();
+      _schedulePreload(
+        preserveAuthorized:
+            event.key != SettingBoxKey.shortVideoCellularPreload &&
+            event.key != SettingBoxKey.shortVideoPreload,
+      );
     });
     WidgetsBinding.instance.addObserver(this);
     if (PlatformUtils.isMobile) {
@@ -280,6 +290,8 @@ class _ShortVideoPageState extends State<ShortVideoPage>
   }
 
   Future<void> _refresh() async {
+    // A successful search replaces the launch. A failed one keeps the page.
+    if (_controller.isSearchFeed) return _controller.refreshFeed();
     _playbackReady = false;
     _preloader.cancel();
     if (mounted) {
@@ -305,9 +317,11 @@ class _ShortVideoPageState extends State<ShortVideoPage>
       return;
     }
     _advancing = true;
+    final revision = _controller.launchRevision.value;
     try {
       if (index + 1 >= _controller.items.length) await _controller.loadMore();
       if (!mounted ||
+          revision != _controller.launchRevision.value ||
           _overlayOpen ||
           _scrolling ||
           _settingsOpen ||
@@ -424,35 +438,41 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                 itemCount: _controller.items.length,
                 itemKey: (index) => ValueKey(_controller.items[index].aid),
                 findChildIndexCallback: (key) {
+                  if (key is! ValueKey<int?>) return null;
                   final index = _controller.items.indexWhere(
-                    (item) => ValueKey(item.aid) == key,
+                    (item) => item.aid == key.value,
                   );
                   return index < 0 ? null : index;
                 },
                 onScrollingChanged: (scrolling) {
                   if (mounted && scrolling != _scrolling) {
-                    setState(() => _scrolling = scrolling);
+                    _scrolling = scrolling;
                     // Stop new speculative work, but do not revoke an already
                     // authorized next-player preparation halfway through open().
                     if (scrolling) _preloader.cancel();
                   }
                 },
                 onSettled: (index) {
-                  if (!mounted || _rebasing) return;
+                  if (!mounted ||
+                      _rebasing ||
+                      index >= _controller.items.length) {
+                    return;
+                  }
                   if (_currentIndex != index) {
                     if (_preferences.haptics) HapticFeedback.selectionClick();
                     _controller.onPageChanged(index);
                     _playbackReady = false;
+                    _rebasing = true;
+                    final removed = _controller.trimBefore(index);
+                    setState(() {
+                      _currentIndex = index - removed;
+                      _preloadIndex = null;
+                    });
+                    if (removed > 0 && _pageController.hasClients) {
+                      _pageController.jumpToPage(_currentIndex);
+                    }
+                    _rebasing = false;
                   }
-                  setState(() => _currentIndex = index);
-                  _rebasing = true;
-                  final removed = _controller.trimBefore(index);
-                  if (removed > 0 && _pageController.hasClients) {
-                    _currentIndex = index - removed;
-                    _pageController.jumpToPage(_currentIndex);
-                    setState(() {});
-                  }
-                  _rebasing = false;
                   _schedulePreload(preserveAuthorized: true);
                 },
                 itemBuilder: (context, index) {
@@ -464,7 +484,6 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                     playerFactory: widget.playerFactory,
                     playerPool: _playerPool,
                     current: index == _currentIndex,
-                    scrolling: _scrolling,
                     onPlaybackError: () => _playbackFailed(index),
                     onPlaybackReady: () {
                       if (mounted && index == _currentIndex) {
@@ -509,31 +528,30 @@ class _ShortVideoPageState extends State<ShortVideoPage>
                   );
                 },
               ),
-              if (_controller.isLoadingMore.value)
-                Positioned(
-                  top: topPadding + 58,
-                  left: 0,
-                  right: 0,
-                  child: const Center(
-                    child: _FeedStatusChip(
-                      icon: Icons.downloading_rounded,
-                      label: '正在加载更多',
-                    ),
-                  ),
-                )
-              else if (_controller.loadMoreError.value != null)
-                Positioned(
-                  top: topPadding + 58,
-                  left: 0,
-                  right: 0,
-                  child: Center(
+              Positioned(
+                top: topPadding + 58,
+                left: 0,
+                right: 0,
+                child: Obx(() {
+                  if (_controller.isLoadingMore.value) {
+                    return const Center(
+                      child: _FeedStatusChip(
+                        icon: Icons.downloading_rounded,
+                        label: '正在加载更多',
+                      ),
+                    );
+                  }
+                  final error = _controller.loadMoreError.value;
+                  if (error == null) return const SizedBox.shrink();
+                  return Center(
                     child: _FeedStatusChip(
                       icon: Icons.refresh_rounded,
-                      label: _controller.loadMoreError.value!,
+                      label: error,
                       onTap: _controller.loadMore,
                     ),
-                  ),
-                ),
+                  );
+                }),
+              ),
             ],
           );
         }),
@@ -558,7 +576,6 @@ class ShortVideoItem extends StatefulWidget {
     this.retain = false,
     this.playerPool,
     this.current = true,
-    this.scrolling = false,
     this.onPlaybackError,
     this.onPlaybackReady,
     this.setAppBrightness,
@@ -581,7 +598,6 @@ class ShortVideoItem extends StatefulWidget {
   final bool retain;
   final ShortVideoPlayerPool? playerPool;
   final bool current;
-  final bool scrolling;
   final VoidCallback? onPlaybackError;
   final VoidCallback? onPlaybackReady;
   final Future<void> Function(double)? setAppBrightness;
@@ -600,6 +616,8 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         SingleTickerProviderStateMixin,
         AudioNormalizationMixin {
   Player? _player;
+  // A native pause can finish after State.widget has been detached.
+  late final _playerPool = widget.playerPool;
   ShortVideoWatchSession _watch = ShortVideoWatchSession();
   bool _exposed = false;
   int _profileRevision = -1;
@@ -656,7 +674,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       });
     }
     if (_error != null) _scheduleRecovery();
-    if (_buffering && !_loading && !_retrying && _retryAttempts < 3) {
+    if (_buffering && !_loading && !_retrying && _error == null) {
       _stallTimer ??= Timer(const Duration(seconds: 30), () {
         _stallTimer = null;
         if (mounted && _canPlay && _buffering) {
@@ -672,7 +690,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
 
   Future<void> _disposePlayer(Player player) async {
     try {
-      await (widget.playerPool?.release(player) ?? player.dispose());
+      await (_playerPool?.release(player) ?? player.dispose());
     } catch (error, stack) {
       logger.w('short-video disposal', error: error, stackTrace: stack);
     }
@@ -790,12 +808,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   int _localDanmakuSeq = 0;
   double _seekMs = 0;
   double? _dragVolume;
-  late bool _danmakuEnabled =
-      GStorage.setting.get(
-        SettingBoxKey.shortVideoDanmaku,
-        defaultValue: false,
-      ) ==
-      true;
+  late bool _danmakuEnabled = widget.preferences.danmakuEnabled;
   int? _selectedQuality;
   bool _speeding = false;
   bool _speedLocked = false;
@@ -831,6 +844,8 @@ class _ShortVideoItemState extends State<ShortVideoItem>
   bool _metadataLoaded = false;
   VideoDetailData? _detail;
   String? _currentPartTitle;
+  int? _partCid;
+  (int, Duration)? _returnPosition;
   int _lastHeartbeatSec = -1;
   DateTime _lastHeartbeatAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _heartbeatCompleted = false;
@@ -894,8 +909,14 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     if (oldWidget.preferences.personalized != widget.preferences.personalized) {
       _watch = ShortVideoWatchSession();
     }
-    _danmakuEnabled = widget.preferences.danmakuEnabled;
-    _subtitlesEnabled = widget.preferences.subtitlesEnabled;
+    if (oldWidget.preferences.danmakuEnabled !=
+        widget.preferences.danmakuEnabled) {
+      _danmakuEnabled = widget.preferences.danmakuEnabled;
+    }
+    if (oldWidget.preferences.subtitlesEnabled !=
+        widget.preferences.subtitlesEnabled) {
+      _subtitlesEnabled = widget.preferences.subtitlesEnabled;
+    }
     if (oldWidget.preferences.cleanScreen != widget.preferences.cleanScreen) {
       _cleanScreen = widget.preferences.cleanScreen;
     }
@@ -903,10 +924,10 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       unawaited(_endGestureSeek(commit: false));
     }
     _trackWatch();
-    if (!widget.current && !widget.scrolling) {
+    if (oldWidget.current && !widget.current) {
       _reportHistory(force: true);
       _settleWatch(leaving: true);
-    } else if (!widget.active) {
+    } else if (oldWidget.active && !widget.active) {
       _reportHistory(force: true);
       _settleWatch();
     }
@@ -948,7 +969,6 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     if (!foreground && _seekPreview.value != null) {
       unawaited(_endGestureSeek(commit: false));
     }
-    _trackWatch();
     if (!foreground) {
       _reportHistory(force: true);
       _settleWatch();
@@ -1044,12 +1064,11 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     final sec = _positionNotifier.value.inSeconds;
     if (sec <= 0) return;
     final now = DateTime.now();
-    if (!force &&
-        (sec == _lastHeartbeatSec ||
+    if (sec == _lastHeartbeatSec ||
+        (!force &&
             now.difference(_lastHeartbeatAt) < const Duration(seconds: 15))) {
       return;
     }
-    if (force && sec == _lastHeartbeatSec) return;
     _heartbeatCompleted = false;
     _lastHeartbeatSec = sec;
     _lastHeartbeatAt = now;
@@ -1073,13 +1092,16 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         await _releasePlayer();
         return;
       }
+      final fresh = _player == null;
       if (_foreground && (widget.active || widget.preload)) {
         await _ensurePrepared();
+        // open(play: false) already prepared this neighbour at zero volume.
+        if (mounted && fresh && widget.preload && !widget.active) return;
       }
       if (!mounted || revision != _playbackRevision) return;
       if (_qualityUpdate case final pending?) {
         await pending;
-      } else if (refreshQuality && widget.active && _foreground) {
+      } else if (!fresh && refreshQuality && widget.active && _foreground) {
         await _ensurePreferredQuality();
       }
       if (!mounted || revision != _playbackRevision) return;
@@ -1122,7 +1144,9 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         _reportHistory(force: true);
         await player.pause();
       }
-      if (mounted && widget.active && _foreground) _loadMetadataOnce();
+      if (mounted && widget.active && _foreground && player == _player) {
+        _loadMetadataOnce();
+      }
     } catch (error) {
       if (mounted && revision == _playbackRevision) {
         _setState(() {
@@ -1157,11 +1181,14 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       _error = null;
     });
     try {
-      final source = await widget.controller
-          .sourceFor(widget.item)
-          .timeout(const Duration(seconds: 20));
+      final source =
+          await (_partCid == null
+                  ? widget.controller.sourceFor(widget.item)
+                  : widget.controller.sourceForPart(widget.item, _partCid!))
+              .timeout(const Duration(seconds: 20));
       if (!_mayPrepare(generation)) return;
-      if (!widget.preferences.acceptOrientation(source.isVertical) &&
+      if (_partCid == null &&
+          !widget.preferences.acceptOrientation(source.isVertical) &&
           !widget.controller.isCreatorFeed &&
           !widget.controller.isSearchFeed &&
           !widget.controller.isExplicitVideo(widget.item)) {
@@ -1169,9 +1196,9 @@ class _ShortVideoItemState extends State<ShortVideoItem>
           widget.preferences.onlyHorizontal ? '该视频不是横屏视频' : '该视频不是竖向视频',
         );
       }
-      final handle = widget.playerPool == null
+      final handle = _playerPool == null
           ? await widget.playerFactory()
-          : await widget.playerPool!.acquire(
+          : await _playerPool.acquire(
               widget.playerFactory,
               () => _mayPrepare(generation),
             );
@@ -1193,9 +1220,10 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       attached = true;
       _videoController = videoController;
       _source = source;
-      _preferredQuality = await PlaybackQuality.preferred;
+      final preferred = await PlaybackQuality.preferred;
       if (!_shouldKeepPlayer(generation)) return;
-      _selectedQuality = source.qualityFor(_preferredQuality!);
+      _preferredQuality = preferred;
+      _selectedQuality = source.qualityFor(preferred);
       _listenTo(player);
       _setState(() => _firstFrameReady = false);
       if (videoController != null) {
@@ -1205,13 +1233,13 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                 if (_shouldKeepPlayer(generation) &&
                     identical(_player, player)) {
                   _setState(() => _firstFrameReady = true);
-                  _trackWatch();
                 }
               })
               .catchError((Object _) {}),
         );
       }
       await _applyPlayerVolume(player, 0);
+      if (!_shouldKeepPlayer(generation) || player != _player) return;
       await player
           .open(
             Media(
@@ -1285,15 +1313,14 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         (value) {
           if (!mounted || !identical(player, _player)) return;
           if (value != _playing) _setState(() => _playing = value);
-          _trackWatch();
         },
       ),
       player.stream.buffering.listen(
         (value) {
           if (!mounted || !identical(player, _player)) return;
-          if (value != _buffering) _setState(() => _buffering = value);
+          if (value == _buffering) return;
+          _setState(() => _buffering = value);
           _updateRecoveryTimers();
-          _trackWatch();
         },
       ),
       player.stream.position.listen(
@@ -1304,22 +1331,23 @@ class _ShortVideoItemState extends State<ShortVideoItem>
           // Native error/buffering events can describe a recovered CDN request.
           // Actual forward playback wins; seeks do not reset the retry budget.
           if (_canPlay && !_loading && !_qualityBusy && delta > Duration.zero) {
-            if (delta <= const Duration(seconds: 2)) _healthyProgress += delta;
-            if (_buffering) _setState(() => _buffering = false);
-            _pendingPlaybackError = null;
-            _cancelRecoveryTimers();
-            if (_error != null) {
-              _setState(() => _error = null);
-              _watch.failed = false;
-              _reportedError = false;
-              _trackWatch();
+            if (_buffering || _pendingPlaybackError != null || _error != null) {
+              _pendingPlaybackError = null;
+              _cancelRecoveryTimers();
+              _setState(() {
+                _buffering = false;
+                _error = null;
+                _watch.failed = false;
+                _reportedError = false;
+              });
             }
-            if (_healthyProgress >= const Duration(seconds: 5)) {
-              _retryAttempts = 0;
+            if (_retryAttempts > 0 && delta <= const Duration(seconds: 2)) {
+              _healthyProgress += delta;
+              if (_healthyProgress >= const Duration(seconds: 5)) {
+                _retryAttempts = 0;
+              }
             }
             _reportHistory();
-            // Re-arm from the last progress, not from a stale buffering flag.
-            _updateRecoveryTimers();
           }
         },
       ),
@@ -1967,7 +1995,6 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     }
     if (widget.preferences.haptics) HapticFeedback.selectionClick();
     _setState(() => _panel = _ShortVideoPanel.coin);
-    _trackWatch();
     _settleWatch();
     widget.onPanelChanged?.call(true);
   }
@@ -2076,6 +2103,9 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       if (!mounted || sent == null) return;
       if (!_danmakuEnabled) {
         _setState(() => _danmakuEnabled = true);
+        // Let the newly visible canvas subscribe before delivering this item.
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || source != _source || !widget.current) return;
       }
       _localDanmaku.value = (
         text: sent.text,
@@ -2096,27 +2126,33 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     widget.onPanelChanged?.call(true);
     try {
       if (_qualityUpdate case final pending?) await pending;
+      final more = source.loadMoreQualities?.call();
       await _syncPlayback();
-      if (!mounted) return;
+      if (!mounted || player != _player) return;
       final selected = await showModalBottomSheet<int>(
         context: context,
         builder: (context) => SafeArea(
           child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const ListTile(title: Text('清晰度（当前可用）')),
-                for (final quality
-                    in (source.qualityUrls.keys.toList()
-                      ..sort((a, b) => b.compareTo(a))))
-                  ListTile(
-                    title: Text(_qualityLabel(quality)),
-                    trailing: quality == (_selectedQuality ?? source.quality)
-                        ? const Icon(Icons.check)
-                        : null,
-                    onTap: () => Navigator.pop(context, quality),
-                  ),
-              ],
+            child: FutureBuilder<void>(
+              future: more,
+              builder: (context, snapshot) => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const ListTile(title: Text('清晰度（当前可用）')),
+                  if (snapshot.connectionState == ConnectionState.waiting)
+                    const LinearProgressIndicator(),
+                  for (final quality
+                      in (source.qualityUrls.keys.toList()
+                        ..sort((a, b) => b.compareTo(a))))
+                    ListTile(
+                      title: Text(_qualityLabel(quality)),
+                      trailing: quality == (_selectedQuality ?? source.quality)
+                          ? const Icon(Icons.check)
+                          : null,
+                      onTap: () => Navigator.pop(context, quality),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -2163,6 +2199,16 @@ class _ShortVideoItemState extends State<ShortVideoItem>
               preferred == _preferredQuality) {
             return;
           }
+          if (!source.qualityUrls.containsKey(preferred) &&
+              source.loadMoreQualities != null) {
+            await source.loadMoreQualities!();
+            if (!mounted ||
+                !widget.active ||
+                player != _player ||
+                source != _source) {
+              return;
+            }
+          }
           _preferredQuality = preferred;
           final target = source.qualityFor(preferred);
           if (target != _selectedQuality) {
@@ -2197,16 +2243,16 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       );
       if (!mounted || player != _player) return;
       if (start != null) _positionNotifier.value = start;
-      if (mounted && player == _player) {
-        _setState(() => _selectedQuality = selected);
-      }
+      _setState(() => _selectedQuality = selected);
     } catch (_) {
       if (!mounted || player != _player) return;
       await player.open(
         Media(previousUrl, start: start, extras: _mediaExtras(source)),
         play: false,
       );
-      if (start != null) _positionNotifier.value = start;
+      if (mounted && player == _player && start != null) {
+        _positionNotifier.value = start;
+      }
       rethrow;
     }
   }
@@ -2264,7 +2310,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     }
   }
 
-  Future<void> _switchPart(Part part) async {
+  Future<void> _switchPart(Part part, {Duration? resumeAt}) async {
     final cid = part.cid;
     final player = _player;
     if (cid == null || player == null || _qualityBusy) return;
@@ -2282,6 +2328,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
           .open(
             Media(
               nextSource.qualityUrls[targetQuality] ?? nextSource.url,
+              start: resumeAt,
               extras: _mediaExtras(nextSource),
             ),
             play: false,
@@ -2290,17 +2337,20 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       if (!mounted || player != _player) return;
       _lastHeartbeatSec = -1;
       _heartbeatCompleted = false;
-      _positionNotifier.value = Duration.zero;
+      _positionNotifier.value = resumeAt ?? Duration.zero;
       _setState(() {
         _source = nextSource;
+        _partCid = cid;
         _selectedQuality = targetQuality;
         _currentPartTitle = part.part;
         if ((part.duration ?? 0) > 0) {
           _duration = Duration(seconds: part.duration!);
         }
       });
-      final label = 'P${part.page ?? ''} ${part.part ?? ''}'.trim();
-      SmartDialog.showToast('已切换至 $label');
+      if (resumeAt == null) {
+        final label = 'P${part.page ?? ''} ${part.part ?? ''}'.trim();
+        SmartDialog.showToast('已切换至 $label');
+      }
     } catch (_) {
       if (mounted) SmartDialog.showToast('分P切换失败，请重试');
     } finally {
@@ -2361,11 +2411,12 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         extraArguments: {
           'shortVideoController': widget.controller,
           'shortVideoFullscreen': fullscreen,
+          'shortVideoBvid': _bvid,
           'shortVideoAutoplay': !_userPaused,
           'shortVideoOnReturn': (int cid, Duration position, bool inPip) {
-            if (!mounted || cid != source.cid) return;
+            if (!mounted || cid <= 0 || source != _source) return;
             if (inPip) _userPaused = true;
-            _resumePosition = position;
+            _returnPosition = (cid, position);
             if (!_routeCovered) unawaited(_restoreRoutePosition());
           },
         },
@@ -2395,21 +2446,28 @@ class _ShortVideoItemState extends State<ShortVideoItem>
 
   Future<void> _restoreRoutePosition() async {
     final player = _player;
-    final position = _resumePosition;
-    if (!mounted || player == null) return;
-    _resumePosition = Duration.zero;
+    final target = _returnPosition;
+    _returnPosition = null;
+    if (!mounted) return;
+    if (player == null || target == null) return _syncPlayback();
+    final (cid, position) = target;
+    if (cid != _source?.cid) {
+      final part = _detail?.pages?.where((part) => part.cid == cid).firstOrNull;
+      return _switchPart(part ?? Part(cid: cid), resumeAt: position);
+    }
     try {
       await player.seek(position);
-      if (mounted && identical(player, _player)) await _syncPlayback();
     } catch (error, stack) {
       logger.w('restore short-video progress', error: error, stackTrace: stack);
     }
+    if (mounted && identical(player, _player)) await _syncPlayback();
   }
 
   Future<void> _openRoute(Future<dynamic>? Function() open) async {
     _routeCovered = true;
     await _syncPlayback();
     try {
+      if (!mounted) return;
       await open();
     } finally {
       _routeCovered = false;
@@ -2418,12 +2476,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
           await portraitUpMode();
           await applyShortVideoSystemBars(widget.preferences.showStatusBar);
         }
-        final player = _player;
-        if (player != null && _resumePosition > Duration.zero) {
-          await player.seek(_resumePosition);
-          _resumePosition = Duration.zero;
-        }
-        await _syncPlayback();
+        await _restoreRoutePosition();
       }
     }
   }
@@ -2463,10 +2516,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     if (_commentsOpen || !mounted) return;
     if (widget.preferences.haptics) HapticFeedback.selectionClick();
     final screen = MediaQuery.sizeOf(context);
-    final ratio =
-        widget.preferences.aspect.ratio ??
-        _source?.displayAspectRatio ??
-        16 / 9;
+    final ratio = _source?.displayAspectRatio ?? 16 / 9;
     final layout = ShortVideoCommentLayout.calculate(
       screen: screen,
       aspectRatio: ratio,
@@ -2475,7 +2525,6 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         ? 1 - layout.videoHeight / screen.height
         : .5;
     _setState(() => _commentsOpen = true);
-    _trackWatch();
     _settleWatch();
     widget.onPanelChanged?.call(true);
     try {
@@ -2526,7 +2575,6 @@ class _ShortVideoItemState extends State<ShortVideoItem>
       }
       if (mounted) {
         _setState(() => _commentsOpen = false);
-        _trackWatch();
         widget.onPanelChanged?.call(false);
       }
     }
@@ -2553,8 +2601,8 @@ class _ShortVideoItemState extends State<ShortVideoItem>
     final compact = MediaQuery.sizeOf(context).height < 720;
     final showControls = !_cleanScreen && !_commentsOpen;
     // Legacy fill is ignored; cropping/stretching now requires explicit choice.
-    final fit = widget.preferences.fit.fit;
-    final aspectRatio = widget.preferences.aspect.ratio;
+    final fit = _commentsOpen ? BoxFit.contain : widget.preferences.fit.fit;
+    final aspectRatio = _commentsOpen ? null : widget.preferences.aspect.ratio;
 
     return PopScope(
       canPop:
@@ -2754,11 +2802,6 @@ class _ShortVideoItemState extends State<ShortVideoItem>
                         child: ShortVideoSubtitles(
                           key: ValueKey('subtitles-${_source!.cid}'),
                           preferences: widget.preferences.subtitles,
-                          translationActive:
-                              _canPlay &&
-                              _playing &&
-                              !_buffering &&
-                              !widget.scrolling,
                           aid: widget.item.aid!,
                           bvid: _bvid,
                           cid: _source!.cid,
