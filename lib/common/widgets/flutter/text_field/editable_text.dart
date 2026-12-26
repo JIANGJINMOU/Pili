@@ -1938,7 +1938,6 @@ class EditableText extends StatefulWidget {
             AutofillHints.creditCardNumber:
                 TextInputType.number, // Couldn't test.
             AutofillHints.email: TextInputType.emailAddress,
-            AutofillHints.emailOTPCode: TextInputType.text,
             AutofillHints.familyName: TextInputType.name,
             AutofillHints.fullStreetAddress: TextInputType.name,
             AutofillHints.givenName: TextInputType.name,
@@ -2007,7 +2006,6 @@ class EditableText extends StatefulWidget {
       AutofillHints.creditCardSecurityCode: TextInputType.number,
       AutofillHints.creditCardType: TextInputType.text,
       AutofillHints.email: TextInputType.emailAddress,
-      AutofillHints.emailOTPCode: TextInputType.text,
       AutofillHints.familyName: TextInputType.name,
       AutofillHints.fullStreetAddress: TextInputType.streetAddress,
       AutofillHints.gender: TextInputType.text,
@@ -2926,7 +2924,6 @@ class EditableTextState extends State<EditableText>
   }) {
     return obscureText ||
         keyboardType == TextInputType.visiblePassword ||
-        keyboardType.password == true ||
         (autofillHints?.any(
               (String hint) =>
                   hint == AutofillHints.password ||

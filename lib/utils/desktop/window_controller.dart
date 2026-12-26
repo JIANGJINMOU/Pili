@@ -94,7 +94,6 @@ class WindowController {
         break;
       case WindowUndockedEvent():
         break;
-      case WindowScaleFactorChangedEvent():
     }
   }
 

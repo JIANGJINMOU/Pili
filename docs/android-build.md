@@ -7,7 +7,7 @@
 - ABI：仅 `arm64-v8a`；不提供 32 位 ARM 或 x86 安装包。
 - 当前版本号以 `pubspec.yaml` 为准。修改包名不会自动迁移另一个包的数据。
 - Flutter 版本固定为 **3.47.9**（见 `.fvmrc`），自带 Dart **3.13.7**；依赖中含定制的 material_ui、GetX 和 media-kit，不要随意替换为官方同名依赖。
-- Android 配置使用 compileSdk / targetSdk **37**、AGP **9.1.0**、Gradle Wrapper **9.5.0**，JDK 路径通过 `flutter doctor -v` 检查。Java/Kotlin 字节码目标为 17，NDK 版本跟随 Flutter 配置。
+- Android 配置使用 compileSdk / targetSdk **37**、AGP **9.3.1**、Gradle Wrapper **9.5.0**，JDK 路径通过 `flutter doctor -v` 检查。Java/Kotlin 字节码目标为 21，NDK 版本跟随 Flutter 配置。
 
 ## 准备与验证
 

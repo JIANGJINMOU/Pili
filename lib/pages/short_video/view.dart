@@ -1787,7 +1787,7 @@ class _ShortVideoItemState extends State<ShortVideoItem>
         child: Listener(
           behavior: HitTestBehavior.translucent,
           onPointerCancel: (_) => _endGestureSeek(commit: false),
-          child: interactive && Pref.enableSlideVolumeBrightness
+          child: interactive && _cleanScreen && Pref.enableSlideVolumeBrightness
               ? Row(
                   children: [
                     if (PlatformUtils.isMobile)
@@ -3142,7 +3142,10 @@ class _PortraitTopBar extends StatelessWidget {
                       onTap: onExitSearch,
                       borderRadius: BorderRadius.circular(12),
                       child: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
                         child: Icon(
                           Icons.close_rounded,
                           color: Colors.white70,

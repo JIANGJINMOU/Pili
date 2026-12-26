@@ -363,6 +363,44 @@ abstract final class SettingBoxKey {
       appFont = 'appFont',
       customAppFont = 'customAppFont',
       customAppFontNames = 'customAppFontNames';
+
+  static const String shortVideoEnabled = 'shortVideoEnabled',
+      shortVideoCreatorPlayback = 'shortVideoCreatorPlayback',
+      shortVideoDoubleTapAction = 'shortVideoDoubleTapAction',
+      shortVideoOnlyHorizontal = 'shortVideoOnlyHorizontal',
+      shortVideoAutoPlay = 'shortVideoAutoPlay',
+      shortVideoAutoNext = 'shortVideoAutoNext',
+      shortVideoMuted = 'shortVideoMuted',
+      shortVideoPersonalized = 'shortVideoPersonalized',
+      shortVideoPreload = 'shortVideoPreload',
+      shortVideoCellularPreload = 'shortVideoCellularPreload',
+      shortVideoSwipeStyle = 'shortVideoSwipeStyle',
+      shortVideoHaptics = 'shortVideoHaptics',
+      shortVideoOnlyVertical = 'shortVideoOnlyVertical',
+      shortVideoCleanScreen = 'shortVideoCleanScreen',
+      shortVideoShowStatusBar = 'shortVideoShowStatusBar',
+      shortVideoFill = 'shortVideoFill',
+      shortVideoAspect = 'shortVideoAspect',
+      shortVideoFit = 'shortVideoFit',
+      shortVideoDanmaku = 'shortVideoDanmaku',
+      shortVideoDanmakuFont = 'shortVideoDanmakuFont',
+      shortVideoDanmakuOpacity = 'shortVideoDanmakuOpacity',
+      shortVideoDanmakuArea = 'shortVideoDanmakuArea',
+      shortVideoFixedSpeedEnabled = 'shortVideoFixedSpeedEnabled',
+      shortVideoFixedSpeed = 'shortVideoFixedSpeed',
+      shortVideoSubtitles = 'shortVideoSubtitles',
+      shortVideoSubtitleTranslate = 'shortVideoSubtitleTranslate',
+      shortVideoSubtitleTarget = 'shortVideoSubtitleTarget',
+      shortVideoSubtitlePosition = 'shortVideoSubtitlePosition',
+      shortVideoSubtitleColor = 'shortVideoSubtitleColor',
+      shortVideoSubtitleAlign = 'shortVideoSubtitleAlign',
+      shortVideoSubtitleLines = 'shortVideoSubtitleLines',
+      shortVideoSubtitleBold = 'shortVideoSubtitleBold',
+      shortVideoSubtitleShadow = 'shortVideoSubtitleShadow',
+      shortVideoSubtitleFont = 'shortVideoSubtitleFont',
+      shortVideoSubtitleLanguage = 'shortVideoSubtitleLanguage',
+      shortVideoSubtitleBilingual = 'shortVideoSubtitleBilingual',
+      shortVideoSubtitleBackground = 'shortVideoSubtitleBackground';
 }
 
 abstract final class LocalCacheKey {
@@ -385,7 +423,8 @@ abstract final class LocalCacheKey {
       cdnNodeListTime = 'cdnNodeListTime',
       cdnNodeRegion = 'cdnNodeRegion',
       sponsorBlockServerList = 'sponsorBlockServerList',
-      sponsorBlockServerListTime = 'sponsorBlockServerListTime';
+      sponsorBlockServerListTime = 'sponsorBlockServerListTime',
+      shortVideoSearchHistory = 'shortVideoSearchHistory';
 }
 
 abstract final class VideoBoxKey {

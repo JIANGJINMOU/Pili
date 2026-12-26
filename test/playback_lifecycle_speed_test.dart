@@ -1731,6 +1731,30 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('normal portrait vertical drags only page through videos', (
+    tester,
+  ) async {
+    await mount(tester);
+    final player = players.single;
+    final gesture = await tester.startGesture(const Offset(280, 300));
+    await gesture.moveBy(const Offset(0, 180));
+    await tester.pump();
+    expect(find.text('60%'), findsNothing);
+    expect(player.volume, closeTo(100, .001));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.widget<PageView>(find.byType(PageView)).controller!.page, 0);
+
+    await tester.flingFrom(
+      const Offset(160, 580),
+      const Offset(0, -450),
+      1200,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<PageView>(find.byType(PageView)).controller!.page, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('failed preload retries normally when its page becomes active', (
     tester,
   ) async {

@@ -1,5 +1,3 @@
-import 'dart:ui' as ui show Hyphens;
-
 import 'package:PiliPlus/common/widgets/flutter/text/text.dart';
 import 'package:PiliPlus/common/widgets/text_more/rich_text_more.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,7 +20,6 @@ class TextMore extends BaseText {
     super.semanticsIdentifier,
     super.textWidthBasis,
     super.textHeightBehavior,
-    super.hyphens,
     super.selectionColor,
     required this.primary,
     this.onShowMore,
@@ -45,7 +42,6 @@ class TextMore extends BaseText {
     super.semanticsIdentifier,
     super.textWidthBasis,
     super.textHeightBehavior,
-    super.hyphens,
     super.selectionColor,
     required this.primary,
     this.onShowMore,
@@ -67,7 +63,6 @@ class TextMore extends BaseText {
     StrutStyle? strutStyle,
     required TextWidthBasis textWidthBasis,
     TextHeightBehavior? textHeightBehavior,
-    required ui.Hyphens hyphens,
     required Color selectionColor,
     required TextSpan text,
   }) {
@@ -82,7 +77,6 @@ class TextMore extends BaseText {
       strutStyle: strutStyle,
       textWidthBasis: textWidthBasis,
       textHeightBehavior: textHeightBehavior,
-      hyphens: hyphens,
       selectionColor: selectionColor,
       text: text,
       primary: primary,

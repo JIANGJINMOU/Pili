@@ -30,7 +30,6 @@ class RenderParagraphMore extends RenderParagraph {
     super.strutStyle,
     super.textWidthBasis,
     super.textHeightBehavior,
-    super.hyphens,
     super.children,
     super.selectionColor,
     super.registrar,
